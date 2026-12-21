@@ -1,19 +1,19 @@
 # Shiftly
 
-Shiftly is a mobile-friendly shift calendar for repeating work patterns and shared household schedules. It combines calculated day, night, off, and crèche shifts with date-specific edits, notes, and Firebase realtime sync.
+Shiftly is a mobile-friendly shift calendar for Intel C shift and Pfizer Shift D. It uses the Muse Shift Calendar design (Flow/iPlan design language: Apple Music-style dark UI, frosted-glass bottom menu, avatar account panel) with date-specific edits, notes, and Firebase realtime sync.
+
+Shift data: Intel is explicit day-by-day CWW calendar data (28 Dec 2025 – 1 Jan 2028, in `shifts.js`); Pfizer is the confirmed repeating 28-day pattern anchored 1 Jan 2027 — dates outside the photographed Jan–Jun 2027 roster card are pattern-based projections, not confirmed roster dates. Shift start/end times are not known and are not shown. One colour for day shifts (blue), one for nights (violet), I/P letter badges, faint gold wash on both-working days.
 
 It is a static web app: there is no build step or application server. The calendar runs in the browser and can be deployed to GitHub Pages or any other HTTPS static host.
 
 ## Features
 
-- Configure separate calendars and repeating patterns for Intel, Pfizer, and crèche schedules.
-- Set pattern anchors and calendar-specific names from **Settings**.
+- Month, Week, Day and Schedule views from the frosted bottom menu.
+- Summary card: days off together this month, tap to expand the list.
+- Account panel (top-right avatar): sync status, Google sign-in/out, calendar names.
 - Edit an individual date without changing the underlying repeating pattern.
 - Add annual leave, hospital appointments, overtime, or free-form notes to a date.
 - Navigate by month, jump to today, or swipe across the calendar on touch devices.
-- Show or hide each configured calendar and switch between dark and light themes.
-- Export hospital appointments to `.ics` for Apple Calendar, Google Calendar, or another compatible calendar app.
-- Export the displayed year as a PNG image or print-ready PDF.
 - Install the app as a standalone progressive web app on supported browsers.
 - View shared data anonymously and sign in with Google to save changes.
 
@@ -31,7 +31,7 @@ Then open <http://localhost:8080>.
 
 ## Firebase setup
 
-The Firebase web configuration is defined near the top of [`app.js`](app.js). For a separate Firebase project:
+The Firebase web configuration is defined near the top of [`app.js`](app.js) and the SDK is loaded lazily, so the calendar renders and works offline even if Firebase is unreachable. For a separate Firebase project:
 
 1. Create a Firebase project and register a Web app.
 2. Replace the `firebaseConfig` object in `app.js` with the configuration for that app.
@@ -74,3 +74,15 @@ After deployment:
 3. Keep `firestore.rules` deployed whenever the rules change.
 
 The service worker caches the app shell for repeat visits. Update the cache name in [`sw.js`](sw.js) when a release needs to invalidate an older cached asset set.
+
+## Tests
+
+```sh
+node test/shifts.test.mjs
+```
+
+Checks the pattern logic against known dates (Intel nights 21–23 Dec 2026, Pfizer days 23–24 Dec 2026, both off 25–26 Dec 2026, 86 both-off days in 2027).
+
+## Security note
+
+The current rules let any authenticated user (including anonymous) read `shared/schedule`, and any Google account write it. To restrict writes to specific people, tighten `firestore.rules` to an email allowlist, e.g. `request.auth.token.email in ['you@example.com', 'partner@example.com']`, and publish the updated rules.
