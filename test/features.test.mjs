@@ -1,0 +1,152 @@
+import assert from 'node:assert';
+import { baseShifts, parseKey, addDays, dayKey } from '../shifts.js';
+import {
+  diffDayChanges, capActivity, unreadPartnerEntries, lastEditForDay,
+  upcomingBothOff, upcomingClashes, clashStretches, nextClash, clashKind, isHardClash,
+  countdownLabel, bothWorkingStretch,
+  leaveBalance, leaveUsedInYear, bridgeOpportunities, leaveWarnings,
+  bothOffEffective
+} from '../features.js';
+
+const names = { intel: 'Intel', pfizer: 'Pfizer' };
+const noOverrides = d => baseShifts(d);
+
+// --- Activity diffing ---
+assert.deepEqual(
+  diffDayChanges({ dateLabel: 'Fri 25 Dec', names, before: { intel: 'night', pfizer: 'off' }, after: { intel: 'off', pfizer: 'off' }, noteBefore: null, noteAfter: null }),
+  ['Intel Fri 25 Dec: Night → Off']);
+assert.deepEqual(
+  diffDayChanges({ dateLabel: '25 Dec', names, before: { intel: 'off', pfizer: 'off' }, after: { intel: 'off', pfizer: 'off' }, noteBefore: null, noteAfter: { title: 'Family lunch' } }),
+  ["Added event 'Family lunch' 25 Dec"]);
+assert.deepEqual(
+  diffDayChanges({ dateLabel: '25 Dec', names, before: { intel: 'off', pfizer: 'day' }, after: { intel: 'off', pfizer: 'leave' }, noteBefore: { title: 'X' }, noteAfter: null }),
+  ['Pfizer 25 Dec: Day → Annual leave', "Removed event 'X' 25 Dec"]);
+assert.deepEqual(
+  diffDayChanges({ dateLabel: '25 Dec', names, before: { intel: 'off', pfizer: 'off' }, after: { intel: 'off', pfizer: 'off' }, noteBefore: null, noteAfter: null }),
+  []);
+assert.deepEqual(
+  diffDayChanges({ dateLabel: 'Fri 25 Dec', names, before: {}, after: {}, reset: true }),
+  ['Reset Fri 25 Dec to the pattern']);
+assert.equal(capActivity(Array.from({ length: 150 }, (_, i) => ({ id: i }))).length, 100);
+
+const feed = [
+  { id: '1', at: '2026-12-22T10:00:00Z', byId: 'partner', byLabel: 'Partner', text: 'a', dateKey: '2026-12-25' },
+  { id: '2', at: '2026-12-22T09:00:00Z', byId: 'me', byLabel: 'Me', text: 'b', dateKey: '2026-12-25' },
+  { id: '3', at: '2026-12-21T09:00:00Z', byId: 'partner', byLabel: 'Partner', text: 'c', dateKey: '2026-12-26' }
+];
+assert.equal(unreadPartnerEntries(feed, 'me', '2026-12-22T00:00:00Z').length, 1);
+assert.equal(unreadPartnerEntries(feed, 'me', null).length, 2);
+assert.equal(lastEditForDay(feed, '2026-12-25').id, '1');
+assert.equal(lastEditForDay(feed, '2026-12-27'), null);
+
+// --- Both-off finder (known Dec 2026 dates) ---
+const from = parseKey('2026-12-22');
+const upcoming = upcomingBothOff(noOverrides, from, 4).map(dayKey);
+assert.deepEqual(upcoming.slice(0, 3), ['2026-12-25', '2026-12-26', '2026-12-30']);
+assert.equal(countdownLabel(from, parseKey('2026-12-25')), 'in 3 days');
+assert.equal(countdownLabel(from, from), 'today');
+assert.equal(countdownLabel(from, addDays(from, 1)), 'tomorrow');
+// Leave override makes a both-working day both-off
+const withLeave = d => {
+  const s = baseShifts(d);
+  if (dayKey(d) === '2026-12-23') return { intel: 'leave', pfizer: 'leave' };
+  return s;
+};
+assert.equal(dayKey(upcomingBothOff(withLeave, from, 1)[0]), '2026-12-23');
+assert.equal(bothOffEffective({ intel: 'leave', pfizer: 'off' }), true);
+
+// Both-working stretch: synthetic 6-day stretch
+const stretchFn = d => {
+  const i = Math.round((d - from) / 86400000);
+  return i >= 2 && i < 8 ? { intel: 'day', pfizer: 'night' } : { intel: 'off', pfizer: 'off' };
+};
+const stretch = bothWorkingStretch(stretchFn, from, 14, 5);
+assert.equal(stretch.length, 6);
+assert.equal(dayKey(stretch.start), '2026-12-24');
+assert.equal(bothWorkingStretch(noOverrides, from, 14, 5), null, 'no 5-day both-working stretch late Dec 2026');
+
+// --- Clash finder (both working; hard = opposite shifts) ---
+assert.equal(clashKind({ intel: 'night', pfizer: 'day' }), 'hard');
+assert.equal(clashKind({ intel: 'day', pfizer: 'night' }), 'hard');
+assert.equal(clashKind({ intel: 'night', pfizer: 'night' }), 'clash');
+assert.equal(clashKind({ intel: 'day', pfizer: 'off' }), null);
+assert.equal(clashKind({ intel: 'leave', pfizer: 'day' }), null, 'leave counts as off, no clash');
+assert.equal(isHardClash({ intel: 'overtime', pfizer: 'night' }), false);
+// Real Dec 2026: both working Wed 23 Dec (Intel night / Pfizer day = hard),
+// both off 25-26 Dec; next clash after that Mon 28 Dec (both nights).
+const nc = nextClash(noOverrides, from);
+assert.equal(dayKey(nc.date), '2026-12-23');
+assert.equal(nc.kind, 'hard');
+assert.equal(nc.stretch.length, 1);
+assert.equal(countdownLabel(from, nc.date), 'tomorrow');
+const clashList = upcomingClashes(noOverrides, from, 3);
+assert.deepEqual(clashList.map(c => dayKey(c.date)), ['2026-12-23', '2026-12-28', '2027-01-01']);
+assert.deepEqual(clashList.map(c => c.kind), ['hard', 'clash', 'hard']);
+// Leave override removes the clash
+const clashWithLeave = d => dayKey(d) === '2026-12-23'
+  ? { intel: 'leave', pfizer: 'day' } : baseShifts(d);
+assert.equal(dayKey(nextClash(clashWithLeave, from).date), '2026-12-28');
+// Stretches: synthetic ongoing 6-day hard stretch reports true start/length
+const ongoingFn = d => {
+  const k = dayKey(d);
+  return k >= '2026-12-20' && k <= '2026-12-25'
+    ? { intel: 'day', pfizer: 'night' } : { intel: 'off', pfizer: 'off' };
+};
+const ongoing = clashStretches(ongoingFn, from, 2);
+assert.equal(ongoing.length, 1);
+assert.equal(dayKey(ongoing[0].start), '2026-12-20');
+assert.equal(ongoing[0].length, 6);
+assert.equal(ongoing[0].hardDays, 6);
+assert.equal(dayKey(nextClash(ongoingFn, from).date), '2026-12-22', 'today counts as next clash');
+// Past stretches never consume the count (regression: Dec 2026 has earlier clashes)
+assert.equal(dayKey(clashStretches(noOverrides, from, 1)[0].start), '2026-12-23');
+// Ordering contract for the overlay: clashes section precedes both-off
+// (verified in DOM by screenshot harness); both lists are chronological.
+assert.ok(clashList[0].date < clashList[1].date && clashList[1].date < clashList[2].date);
+
+// --- Leave balance maths ---
+const overrides = {
+  '2027-01-05': { intel: 'leave' },
+  '2027-02-10': { intel: 'leave', pfizer: 'leave' },
+  '2026-12-25': { intel: 'leave' },
+  '2027-03-01': { pfizer: 'day' }
+};
+assert.equal(leaveUsedInYear(overrides, 'intel', 2027), 2);
+assert.deepEqual(leaveBalance(25, overrides, 'intel', 2027), { allowance: 25, used: 2, remaining: 23 });
+assert.equal(leaveBalance(1, overrides, 'intel', 2027).remaining, -1);
+assert.equal(leaveBalance(undefined, overrides, 'pfizer', 2027).remaining, -1);
+
+// --- Bridge opportunities ---
+const bridges = bridgeOpportunities(noOverrides, parseKey('2027-01-01'), { months: 6, maxLeave: 3, top: 5 });
+assert.ok(bridges.length >= 1 && bridges.length <= 5);
+for (const b of bridges) {
+  assert.ok(b.leaveDays >= 1 && b.leaveDays <= 3);
+  assert.ok(b.days >= 3);
+  assert.equal(b.leaveBy.intel + b.leaveBy.pfizer, b.leaveDays);
+  // Applying the leave really makes every day in the window both-off
+  for (let d = b.start; d <= b.end; d = addDays(d, 1)) {
+    const s = baseShifts(d);
+    const eff = {
+      intel: s.intel === 'day' || s.intel === 'night' ? 'leave' : s.intel,
+      pfizer: s.pfizer === 'day' || s.pfizer === 'night' ? 'leave' : s.pfizer
+    };
+    assert.equal(bothOffEffective(eff), true);
+  }
+}
+// Non-overlapping picks
+for (let i = 0; i < bridges.length; i++) for (let j = i + 1; j < bridges.length; j++) {
+  assert.ok(bridges[i].end < bridges[j].start || bridges[j].end < bridges[i].start);
+}
+
+// --- Leave warnings ---
+const warnings = leaveWarnings({
+  overrides: { '2026-12-25': { intel: 'leave' } }, // Intel already off 25 Dec
+  balances: { intel: { remaining: -2 }, pfizer: { remaining: 10 } },
+  names,
+  baseShiftsFn: k => baseShifts(parseKey(k))
+});
+assert.equal(warnings.length, 2);
+assert.ok(warnings[0].includes('over the allowance'));
+assert.ok(warnings[1].includes('already off'));
+
+console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');

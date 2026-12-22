@@ -1,21 +1,25 @@
 # Shiftly
 
-Shiftly is a mobile-friendly shift calendar for repeating work patterns and shared household schedules. It combines calculated day, night, off, and crèche shifts with date-specific edits, notes, and Firebase realtime sync.
+Shiftly is a mobile-friendly shift calendar for Intel C shift and Pfizer Shift D. It keeps the previous Shiftly layout — header, selected-day hero card, month panel with Intel/Pfizer badges side by side in each day cell, bottom-sheet day editor — in Flow/iPlan dark polish (frosted-glass bottom menu, avatar account panel), optimised for iOS (no visible scrollbars, safe-area insets, 44px tap targets). Tap a date or the floating + button to add an event, note or shift override. Swipe the calendar to change month.
+
+Shift data: Intel is explicit day-by-day CWW calendar data (28 Dec 2025 – 1 Jan 2028, in `shifts.js`); Pfizer is the confirmed repeating 28-day pattern anchored 1 Jan 2027 — dates outside the photographed Jan–Jun 2027 roster card are pattern-based projections, not confirmed roster dates. Shift start/end times are not known and are not shown. One colour for day shifts (orange), one for nights (blue), I/P letter badges, faint gold wash on both-working days.
 
 It is a static web app: there is no build step or application server. The calendar runs in the browser and can be deployed to GitHub Pages or any other HTTPS static host.
 
 ## Features
 
-- Configure separate calendars and repeating patterns for Intel, Pfizer, and crèche schedules.
-- Set pattern anchors and calendar-specific names from **Settings**.
+- Month, Week, Day and Schedule views from the frosted bottom menu.
+- Summary card: days off together this month, tap to expand the list.
+- Account panel (top-right avatar): sync status, Google sign-in/out, calendar names.
 - Edit an individual date without changing the underlying repeating pattern.
 - Add annual leave, hospital appointments, overtime, or free-form notes to a date.
 - Navigate by month, jump to today, or swipe across the calendar on touch devices.
-- Show or hide each configured calendar and switch between dark and light themes.
-- Export hospital appointments to `.ics` for Apple Calendar, Google Calendar, or another compatible calendar app.
-- Export the displayed year as a PNG image or print-ready PDF.
 - Install the app as a standalone progressive web app on supported browsers.
 - View shared data anonymously and sign in with Google to save changes.
+- Activity feed (bell icon): every edit records who changed what and when, stored in the shared document (latest 100); unread partner changes are badged and highlighted. Day sheet shows "Last edited by".
+- Both-off finder: next day off together with countdown, upcoming list, and a warning for long both-working stretches.
+- Leave planner: per-person annual leave allowance/balance (editable in the account panel; marking Annual leave deducts), best bridge-day opportunities for the next 6 months, and clash/wasted-leave warnings.
+- Notifications: in-app toast + unread badge on partner edits; browser notifications (enable in the account panel) for partner edits, both-off tomorrow and leave warnings while the app is open or in a background tab.
 
 ## Run locally
 
@@ -31,7 +35,7 @@ Then open <http://localhost:8080>.
 
 ## Firebase setup
 
-The Firebase web configuration is defined near the top of [`app.js`](app.js). For a separate Firebase project:
+The Firebase web configuration is defined near the top of [`app.js`](app.js) and the SDK is loaded lazily, so the calendar renders and works offline even if Firebase is unreachable. For a separate Firebase project:
 
 1. Create a Firebase project and register a Web app.
 2. Replace the `firebaseConfig` object in `app.js` with the configuration for that app.
@@ -47,7 +51,7 @@ The app uses one shared Firestore document:
 shared/schedule
 ```
 
-The document contains schedule settings, date overrides, notes, and sync metadata. Firestore listeners make updates from another signed-in device appear automatically.
+The document contains schedule settings (including leave allowances and any FCM tokens), date overrides, notes, the activity feed (latest 100 entries), and sync metadata. Firestore listeners make updates from another signed-in device appear automatically.
 
 ### Access model
 
@@ -74,3 +78,30 @@ After deployment:
 3. Keep `firestore.rules` deployed whenever the rules change.
 
 The service worker caches the app shell for repeat visits. Update the cache name in [`sw.js`](sw.js) when a release needs to invalidate an older cached asset set.
+
+## Tests
+
+```sh
+node test/shifts.test.mjs
+node test/features.test.mjs
+```
+
+Checks the pattern logic against known dates (Intel nights 21–23 Dec 2026, Pfizer days 23–24 Dec 2026, both off 25–26 Dec 2026, 86 both-off days in 2027).
+
+## Security note
+
+The current rules let any authenticated user (including anonymous) read `shared/schedule`, and any Google account write it. To restrict writes to specific people, tighten `firestore.rules` to an email allowlist, e.g. `request.auth.token.email in ['you@example.com', 'partner@example.com']`, and publish the updated rules.
+
+## Notifications
+
+Live now, no extra setup:
+
+- In-app: toast and bell badge when a partner edit arrives via the Firestore listener.
+- Browser notifications (account panel > Enable notifications): partner edits, "both off tomorrow", and leave warnings — delivered while Shiftly is open or in a background tab.
+
+Closed-app web push is scaffolded but needs two Firebase console steps before it can send:
+
+1. Firebase console > Project settings > Cloud Messaging > Web configuration: generate a Web Push certificate and paste the public (VAPID) key into `FCM_VAPID_KEY` at the top of `app.js`. The app then registers each device's FCM token into `settings.fcmTokens` in the shared document, and `sw.js` already handles incoming pushes.
+2. A sender: a Cloud Function (e.g. on update of `shared/schedule`) that reads `settings.fcmTokens` and sends via FCM to the other person's tokens. Without this, nothing sends pushes when the app is closed — the app does not pretend otherwise.
+
+Note: iOS web push requires the PWA to be installed to the Home Screen (iOS 16.4+).

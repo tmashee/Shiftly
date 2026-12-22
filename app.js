@@ -1,7 +1,15 @@
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js';
-import { browserLocalPersistence, getAuth, GoogleAuthProvider, linkWithPopup, setPersistence, signInAnonymously, signInWithPopup, signOut } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js';
-import { doc, getFirestore, onSnapshot, setDoc } from 'https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js';
-
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js';
+import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
+  upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
+  leaveBalance, bridgeOpportunities,
+  leaveWarnings, bothOffEffective, bothWorkingEffective } from './features.js';
+// FCM web-push: paste the Web Push (VAPID) public key from Firebase console
+// (Project settings > Cloud Messaging > Web configuration) here to enable
+// token registration. Closed-app push also needs a sender (Cloud Function).
+const FCM_VAPID_KEY = '';
+// Firebase is loaded lazily so the calendar renders instantly and keeps
+// working offline even if the Firebase CDN is unreachable.
+let firebaseAuth, firestore, fb;
 const firebaseConfig = {
   apiKey: 'AIzaSyCJgBqGe9HvTLdzg3Sn8lbGetWpj8nGtNU',
   authDomain: 'shiftly-4102a.firebaseapp.com',
@@ -11,510 +19,664 @@ const firebaseConfig = {
   appId: '1:274876588338:web:e7071fcf4fa56c3fe3b72b',
   measurementId: 'G-8LWRFKCB1Y'
 };
-const firebaseApp = initializeApp(firebaseConfig);
-const firebaseAuth = getAuth(firebaseApp);
-const firestore = getFirestore(firebaseApp);
+
+// Shiftly — ported from the Muse Shift Calendar (dark, I/P badges, one
+// colour for day shifts, one for nights, faint gold on both-working days).
+// Firebase sync keeps the original Shiftly model: one shared document,
+// shared/schedule, holding { settings, overrides, notes, syncMeta }.
+// Anonymous auth reads; Google sign-in writes (see firestore.rules).
+// Everything also works offline from localStorage when Firebase is
+// unreachable or the user is signed out.
+
 let cloudDocument;
 let cloudReady = false;
 let currentUserId;
 let currentUserLabel = 'Anonymous device';
 let lastLocalUpdateAt = 0;
-let lastCalendarClick = { key: '', time: 0 };
-let undoSnapshot;
 let cloudWriteQueue = Promise.resolve();
 let stopCloudListener;
 
-// Shift status values and default schedule configuration.
-const DAY = 'day';
-const NIGHT = 'night';
-const OFF = 'off';
-const CRECHE = 'creche';
-const DEFAULT_PEOPLE = { intel: 'Int', pfizer: 'Pfi', creche: 'Crè' };
-const DEFAULT_SETTINGS = {
-  intelFirstPattern: [3, -3, 4, -4, 3, -3, 4, -4, 4, -3, 3, -4, 4, -3, 3, -4],
-  intelSecondPattern: [3, -4, 4, -3, 3, -4, 4, -4, 3, -3, 4, -4, 3, -3, 4, -3],
-  intelAnchor: '2026-01-11', pfizerAnchor: '2025-06-30',
-  pfizerPattern: [2, -2, 3, -2, 2, -3],
-  crecheDays: [1, 2, 5]
-};
-
-// Restore saved preferences before building the application state.
 function readStoredObject(key) {
   try {
     const value = JSON.parse(localStorage.getItem(key) || '{}');
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  } catch (error) {
-    return {};
-  }
+  } catch (error) { return {}; }
 }
-function isValidPattern(pattern) { return Array.isArray(pattern) && pattern.length > 0 && pattern.every(value => Number.isInteger(value) && value !== 0); }
-function isValidCrecheDays(days) { return Array.isArray(days) && days.length > 0 && days.every(day => Number.isInteger(day) && day >= 0 && day <= 6) && new Set(days).size === days.length; }
-function isValidDateInput(value) { const date = new Date(`${value}T00:00:00Z`); return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(date.getTime()); }
-const savedSettings = readStoredObject('shiftly-settings');
-const savedVisibility = readStoredObject('shiftly-calendar-visibility');
-const state = {
-  displayedMonth: new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), 1)),
-  selectedDate: todayUTC(),
-  settings: {
-    intelName: typeof savedSettings.intelName === 'string' && savedSettings.intelName.trim() ? savedSettings.intelName.trim() : DEFAULT_PEOPLE.intel,
-    pfizerName: typeof savedSettings.pfizerName === 'string' && savedSettings.pfizerName.trim() ? savedSettings.pfizerName.trim() : DEFAULT_PEOPLE.pfizer,
-    crecheName: typeof savedSettings.crecheName === 'string' && savedSettings.crecheName.trim() ? savedSettings.crecheName.trim() : DEFAULT_PEOPLE.creche,
-    intelFirstPattern: isValidPattern(savedSettings.intelFirstPattern) ? [...savedSettings.intelFirstPattern] : [...DEFAULT_SETTINGS.intelFirstPattern],
-    intelSecondPattern: isValidPattern(savedSettings.intelSecondPattern) ? [...savedSettings.intelSecondPattern] : [...DEFAULT_SETTINGS.intelSecondPattern],
-    intelAnchor: isValidDateInput(savedSettings.intelAnchor) ? savedSettings.intelAnchor : DEFAULT_SETTINGS.intelAnchor,
-    pfizerAnchor: isValidDateInput(savedSettings.pfizerAnchor) ? savedSettings.pfizerAnchor : DEFAULT_SETTINGS.pfizerAnchor,
-    pfizerPattern: isValidPattern(savedSettings.pfizerPattern) ? [...savedSettings.pfizerPattern] : [...DEFAULT_SETTINGS.pfizerPattern],
-    crecheDays: isValidCrecheDays(savedSettings.crecheDays) ? [...savedSettings.crecheDays] : [...DEFAULT_SETTINGS.crecheDays]
-  },
-  overrides: readStoredObject('shiftly-overrides'),
-  visibility: { intel: savedVisibility.intel !== false, pfizer: savedVisibility.pfizer !== false, creche: savedVisibility.creche !== false },
-  notes: readStoredObject('shiftly-notes'),
-  theme: localStorage.getItem('shiftly-theme') === 'light' ? 'light' : 'dark'
-};
 
-function setSyncStatus(label, stateClass = '') { const element = document.querySelector('#syncStatus'); if (element) { element.textContent = label; element.className = `sync-status ${stateClass}`; } }
-function cloudData(updatedAt) { return { settings: state.settings, overrides: state.overrides, notes: state.notes, syncMeta: { updatedAt, updatedBy: currentUserId || 'unknown', updatedByLabel: currentUserLabel } }; }
+const today = () => { const n = new Date(); return utcDate(n.getFullYear(), n.getMonth() + 1, n.getDate()); };
+const state = {
+  view: 'month',
+  cursor: today(),
+  selected: today(),
+  // settings kept compatible with the previous Shiftly app; unknown fields
+  // from the synced document are preserved, never dropped.
+  settings: { intelName: 'Intel', pfizerName: 'Pfizer', leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') },
+  overrides: readStoredObject('shiftly-overrides'),
+  notes: readStoredObject('shiftly-notes'),
+  activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })()
+};
+let deviceId = localStorage.getItem('shiftly-device-id');
+if (!deviceId) { deviceId = 'device-' + Math.random().toString(36).slice(2, 10); localStorage.setItem('shiftly-device-id', deviceId); }
+const myId = () => currentUserId || deviceId;
+const myLabel = () => (currentUserLabel && currentUserLabel !== 'Anonymous device') ? currentUserLabel : 'You (this device)';
+const names = () => ({ intel: state.settings.intelName, pfizer: state.settings.pfizerName });
+if (!state.settings.intelName || state.settings.intelName === 'Int') state.settings.intelName = 'Intel';
+if (!state.settings.pfizerName || state.settings.pfizerName === 'Pfi') state.settings.pfizerName = 'Pfizer';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const fmt = (date, options) => new Intl.DateTimeFormat('en-IE', { ...options, timeZone: 'UTC' }).format(date);
+const label = t => ({ day: 'Day shift', night: 'Night shift', off: 'Off', unknown: 'Not in calendar data', leave: 'Annual leave', hospital: 'Hospital appointment', overtime: 'Overtime' })[t] || t;
+
+function shiftsFor(date) {
+  const base = baseShifts(date);
+  const override = state.overrides[dayKey(date)] || {};
+  return { intel: override.intel || base.intel, pfizer: override.pfizer || base.pfizer };
+}
+function persistLocal() {
+  localStorage.setItem('shiftly-settings', JSON.stringify(state.settings));
+  localStorage.setItem('shiftly-overrides', JSON.stringify(state.overrides));
+  localStorage.setItem('shiftly-notes', JSON.stringify(state.notes));
+  localStorage.setItem('shiftly-activity', JSON.stringify(state.activity));
+}
+function recordActivity(lines, dk) {
+  if (!lines.length) return;
+  const at = new Date().toISOString();
+  const entries = lines.map(text => makeActivityEntry({ at, byId: myId(), byLabel: myLabel(), text, dateKey: dk }));
+  state.activity = capActivity([...entries, ...state.activity]);
+  updateBell();
+}
+function seenAt() { return localStorage.getItem('shiftly-activity-seen-at'); }
+function updateBell() {
+  const n = unreadPartnerEntries(state.activity, myId(), seenAt()).length;
+  const badge = $('#bellBadge');
+  badge.textContent = n > 9 ? '9+' : String(n);
+  badge.classList.toggle('is-hidden', n === 0);
+}
+
+// ---------- Firebase sync (same shared/schedule document as before) ----------
+function setSyncStatus(text, cls = '') {
+  $('#syncStatus').textContent = text;
+  const dotCls = cls === 'synced' ? 'is-synced' : cls === 'saving' ? 'is-syncing' : cls === 'offline' ? 'is-blocked' : '';
+  for (const id of ['#avatarSyncDot', '#panelSyncDot']) $(id).className = `sync-dot ${id === '#avatarSyncDot' ? 'avatar-sync-dot ' : ''}${dotCls}`;
+}
 function saveCloudState() {
-  if (!cloudReady) return;
+  persistLocal();
+  if (!cloudReady || !cloudDocument) return;
   setSyncStatus('Saving', 'saving');
   const updatedAt = new Date().toISOString();
   lastLocalUpdateAt = Date.parse(updatedAt);
-  const payload = cloudData(updatedAt);
-  cloudWriteQueue = cloudWriteQueue.then(() => setDoc(cloudDocument, payload)).then(() => setSyncStatus('Synced', 'synced')).catch(error => { setSyncStatus(error.code === 'permission-denied' ? 'Sign in' : 'Offline', 'offline'); const authStatus = document.querySelector('#authStatus'); if (authStatus && error.code === 'permission-denied') authStatus.textContent = 'Google sign-in is required to save changes.'; console.error('Unable to sync Shiftly data.', error); });
-}
-function rememberUndo() { undoSnapshot = { kind: 'all', data: JSON.parse(JSON.stringify({ settings: state.settings, overrides: state.overrides, notes: state.notes })) }; const button = document.querySelector('#undoButton'); if (button) button.disabled = false; }
-function rememberDayUndo(key) { undoSnapshot = { kind: 'day', key, override: state.overrides[key] ? JSON.parse(JSON.stringify(state.overrides[key])) : null, note: state.notes[key] ? JSON.parse(JSON.stringify(state.notes[key])) : null }; const button = document.querySelector('#undoButton'); if (button) button.disabled = false; }
-function undoLastChange() {
-  if (!undoSnapshot) return;
-  if (undoSnapshot.kind === 'day') {
-    if (undoSnapshot.override) state.overrides[undoSnapshot.key] = undoSnapshot.override;
-    else delete state.overrides[undoSnapshot.key];
-    if (undoSnapshot.note) state.notes[undoSnapshot.key] = undoSnapshot.note;
-    else delete state.notes[undoSnapshot.key];
-  } else {
-    state.settings = undoSnapshot.data.settings;
-    state.overrides = undoSnapshot.data.overrides;
-    state.notes = undoSnapshot.data.notes;
-  }
-  localStorage.setItem('shiftly-settings', JSON.stringify(state.settings));
-  localStorage.setItem('shiftly-overrides', JSON.stringify(state.overrides));
-  localStorage.setItem('shiftly-notes', JSON.stringify(state.notes));
-  undoSnapshot = null;
-  document.querySelector('#undoButton').disabled = true;
-  saveCloudState();
-  render();
-  if (!document.querySelector('#settingsSheet').classList.contains('is-hidden')) openSettings();
-  else if (!document.querySelector('#dayEditor').classList.contains('is-hidden')) openEditor();
+  const payload = { settings: state.settings, overrides: state.overrides, notes: state.notes, activity: state.activity, syncMeta: { updatedAt, updatedBy: currentUserId || 'unknown', updatedByLabel: currentUserLabel } };
+  cloudWriteQueue = cloudWriteQueue.then(() => fb.setDoc(cloudDocument, payload))
+    .then(() => setSyncStatus('Synced', 'synced'))
+    .catch(error => {
+      setSyncStatus(error.code === 'permission-denied' ? 'Sign in to sync' : 'Offline', 'offline');
+      if (error.code === 'permission-denied') $('#authStatus').textContent = 'Google sign-in is required to save changes. Changes are kept on this device.';
+      console.error('Unable to sync Shiftly data.', error);
+    });
 }
 function applyCloudData(data) {
-  const remoteUpdatedAt = data.syncMeta ? Date.parse(data.syncMeta.updatedAt) : 0;
-  if (remoteUpdatedAt && remoteUpdatedAt < lastLocalUpdateAt) return;
+  const remoteAt = data.syncMeta ? Date.parse(data.syncMeta.updatedAt) : 0;
+  if (remoteAt && remoteAt < lastLocalUpdateAt) return;
   if (data.settings && typeof data.settings === 'object') state.settings = { ...state.settings, ...data.settings };
   if (data.overrides && typeof data.overrides === 'object') state.overrides = data.overrides;
   if (data.notes && typeof data.notes === 'object') state.notes = data.notes;
-  if (data.syncMeta) {
-    const updatedAt = new Date(data.syncMeta.updatedAt);
-    const syncStatus = document.querySelector('#syncStatus');
-    if (syncStatus) syncStatus.title = `Last updated by ${data.syncMeta.updatedByLabel || 'another device'} at ${updatedAt.toLocaleString()}`;
-    const notice = document.querySelector('#remoteChangeNotice');
-    const isRecentRemote = data.syncMeta.updatedBy && data.syncMeta.updatedBy !== currentUserId && Date.now() - updatedAt.getTime() < 120000;
-    if (notice) { const updater = data.syncMeta.updatedByLabel && data.syncMeta.updatedByLabel !== 'Anonymous device' ? data.syncMeta.updatedByLabel : 'another device'; notice.textContent = isRecentRemote ? `Updated by ${updater} at ${updatedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : ''; notice.classList.toggle('is-hidden', !isRecentRemote); }
+  if (Array.isArray(data.activity)) {
+    const known = new Set(state.activity.map(e => e.id));
+    const fresh = data.activity.filter(e => e && e.id && !known.has(e.id));
+    const merged = [...state.activity, ...fresh].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    state.activity = capActivity(merged);
+    const partnerFresh = fresh.filter(e => e.byId !== myId());
+    if (partnerFresh.length && known.size) onPartnerActivity(partnerFresh);
+    updateBell();
   }
-  localStorage.setItem('shiftly-settings', JSON.stringify(state.settings));
-  localStorage.setItem('shiftly-overrides', JSON.stringify(state.overrides));
-  localStorage.setItem('shiftly-notes', JSON.stringify(state.notes));
+  if (data.syncMeta) {
+    const at = new Date(data.syncMeta.updatedAt);
+    $('#syncStatus').title = `Last updated by ${data.syncMeta.updatedByLabel || 'another device'} at ${at.toLocaleString()}`;
+    const notice = $('#remoteChangeNotice');
+    const recent = data.syncMeta.updatedBy && data.syncMeta.updatedBy !== currentUserId && Date.now() - at.getTime() < 120000;
+    notice.textContent = recent ? `Updated by ${data.syncMeta.updatedByLabel || 'another device'} at ${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '';
+    notice.classList.toggle('is-hidden', !recent);
+  }
+  persistLocal();
   render();
 }
 function listenForCloudState() {
   if (stopCloudListener) stopCloudListener();
-  stopCloudListener = onSnapshot(cloudDocument, snapshot => {
+  stopCloudListener = fb.onSnapshot(cloudDocument, snapshot => {
     cloudReady = true;
     setSyncStatus('Synced', 'synced');
     if (snapshot.exists()) applyCloudData(snapshot.data());
-    else if (firebaseAuth.currentUser?.isAnonymous) setSyncStatus('Sign in', 'offline');
+    else if (firebaseAuth.currentUser?.isAnonymous) setSyncStatus('Sign in to sync', 'offline');
     else saveCloudState();
-  }, error => { cloudReady = false; setSyncStatus(error.code === 'permission-denied' ? 'Sign in' : 'Offline', 'offline'); const authStatus = document.querySelector('#authStatus'); if (authStatus && error.code === 'permission-denied') authStatus.textContent = 'Google sign-in is required to sync changes.'; console.error('Unable to listen for Shiftly updates.', error); });
+  }, error => {
+    cloudReady = false;
+    setSyncStatus(error.code === 'permission-denied' ? 'Sign in to sync' : 'Offline', 'offline');
+    console.error('Unable to listen for Shiftly updates.', error);
+  });
 }
+const PERSON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>';
+function updateAuthStatus(user) {
+  const anonymous = !user || user.isAnonymous;
+  const identity = user?.displayName || user?.email || 'Google account';
+  const initial = (identity.trim()[0] || 'G').toUpperCase();
+  for (const id of ['#headerAvatar', '#panelAvatar']) {
+    const el = $(id);
+    el.classList.toggle('is-signed-out', anonymous);
+    el.innerHTML = anonymous ? PERSON_SVG : esc(initial);
+  }
+  $('#panelName').textContent = anonymous ? 'Not signed in' : identity;
+  $('#panelEmail').textContent = anonymous ? 'Sign in to sync changes' : (user.email || 'Google account');
+  $('#authStatus').textContent = anonymous ? 'Viewing the shared calendar anonymously. Sign in with Google to save changes.' : `Signed in as ${identity}. Changes sync to the shared calendar.`;
+  $('#googleSignIn').classList.toggle('is-hidden', !anonymous);
+  $('#signOutButton').classList.toggle('is-hidden', anonymous);
+}
+
 async function initializeCloudSync() {
   try {
-    await setPersistence(firebaseAuth, browserLocalPersistence);
+    const [appMod, authMod, fsMod] = await Promise.all([
+      import('https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js'),
+      import('https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js'),
+      import('https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js')
+    ]);
+    fb = { ...authMod, ...fsMod };
+    const firebaseApp = appMod.initializeApp(firebaseConfig);
+    firebaseAuth = authMod.getAuth(firebaseApp);
+    firestore = fsMod.getFirestore(firebaseApp);
+    await fb.setPersistence(firebaseAuth, fb.browserLocalPersistence);
     await firebaseAuth.authStateReady();
-    const credential = firebaseAuth.currentUser ? { user: firebaseAuth.currentUser } : await signInAnonymously(firebaseAuth);
+    const credential = firebaseAuth.currentUser ? { user: firebaseAuth.currentUser } : await fb.signInAnonymously(firebaseAuth);
     currentUserId = credential.user.uid;
     currentUserLabel = credential.user.displayName || credential.user.email || 'Anonymous device';
     updateAuthStatus(credential.user);
-    cloudDocument = doc(firestore, 'shared', 'schedule');
+    cloudDocument = fb.doc(firestore, 'shared', 'schedule');
     listenForCloudState();
   } catch (error) {
-    setSyncStatus(error.code === 'auth/operation-not-allowed' ? 'Sign in' : 'Offline', 'offline');
-    const authStatus = document.querySelector('#authStatus');
-    if (authStatus && error.code === 'auth/operation-not-allowed') authStatus.textContent = 'Google sign-in is required for cloud sync.';
+    setSyncStatus('Offline', 'offline');
+    $('#authStatus').textContent = 'Cloud sync unavailable — working offline on this device.';
     console.error('Shiftly cloud sync is unavailable.', error);
   }
 }
 async function signInWithGoogle() {
+  if (!fb) { alert('Cloud sync is still loading or unavailable offline.'); return; }
   try {
-    const provider = new GoogleAuthProvider();
     const user = firebaseAuth.currentUser;
-    const result = user?.isAnonymous ? await linkWithPopup(user, provider) : await signInWithPopup(firebaseAuth, provider);
+    const result = user?.isAnonymous ? await fb.linkWithPopup(user, new fb.GoogleAuthProvider()) : await fb.signInWithPopup(firebaseAuth, new fb.GoogleAuthProvider());
     currentUserId = result.user.uid;
     currentUserLabel = result.user.displayName || result.user.email || 'Google account';
     updateAuthStatus(result.user);
-    if (!cloudDocument) cloudDocument = doc(firestore, 'shared', 'schedule');
+    if (!cloudDocument) cloudDocument = fb.doc(firestore, 'shared', 'schedule');
     cloudReady = true;
     listenForCloudState();
     saveCloudState();
   } catch (error) {
     if (error.code === 'auth/credential-already-in-use' || error.code === 'auth/provider-already-linked') {
       try {
-        const result = await signInWithPopup(firebaseAuth, new GoogleAuthProvider());
+        const result = await fb.signInWithPopup(firebaseAuth, new fb.GoogleAuthProvider());
         currentUserId = result.user.uid;
         currentUserLabel = result.user.displayName || result.user.email || 'Google account';
         updateAuthStatus(result.user);
-        setSyncStatus('Synced', 'synced');
-        if (!cloudDocument) cloudDocument = doc(firestore, 'shared', 'schedule');
+        if (!cloudDocument) cloudDocument = fb.doc(firestore, 'shared', 'schedule');
         cloudReady = true;
         listenForCloudState();
         return;
-      } catch (signInError) {
-        console.error('Unable to sign in with Google.', signInError);
-      }
+      } catch (e) { console.error('Unable to sign in with Google.', e); }
     }
-    alert(error.code === 'auth/popup-closed-by-user' ? 'Google sign-in was cancelled.' : 'Google sign-in was unavailable. Enable Google in Firebase Authentication.');
+    alert(error.code === 'auth/popup-closed-by-user' ? 'Google sign-in was cancelled.' : 'Google sign-in was unavailable. Enable Google in Firebase Authentication and check authorized domains.');
   }
 }
-function updateAuthStatus(user) { const identity = user?.displayName || user?.email || 'Google account'; const element = document.querySelector('#authStatus'); const button = document.querySelector('#googleSignIn'); const signOutButton = document.querySelector('#signOutButton'); const isAnonymous = !user || user.isAnonymous; if (element) element.textContent = isAnonymous ? 'Anonymous sync is active on this device.' : `Signed in as ${identity}.`; if (button) { button.textContent = isAnonymous ? 'Continue with Google' : identity; button.classList.toggle('is-hidden', !isAnonymous); } if (signOutButton) signOutButton.classList.toggle('is-hidden', isAnonymous); }
+
 async function signOutUser() {
-  await signOut(firebaseAuth);
-  currentUserId = null;
-  currentUserLabel = 'Anonymous device';
-  cloudReady = false;
+  await fb.signOut(firebaseAuth);
+  currentUserId = null; currentUserLabel = 'Anonymous device'; cloudReady = false;
   if (stopCloudListener) stopCloudListener();
-  stopCloudListener = null;
   updateAuthStatus({ isAnonymous: true });
   setSyncStatus('Loading', 'saving');
-  const credential = await signInAnonymously(firebaseAuth);
+  const credential = await fb.signInAnonymously(firebaseAuth);
   currentUserId = credential.user.uid;
-  cloudDocument = doc(firestore, 'shared', 'schedule');
+  cloudDocument = fb.doc(firestore, 'shared', 'schedule');
   listenForCloudState();
 }
 
-function people() { return { intel: state.settings.intelName, pfizer: state.settings.pfizerName, creche: state.settings.crecheName }; }
-function personInitial(name) { return name.trim().charAt(0).toUpperCase(); }
-
-// Date helpers keep calendar calculations independent of local timezones.
-function utcDate(year, month, day) { return new Date(Date.UTC(year, month - 1, day)); }
-function dayKey(date) { return date.toISOString().slice(0, 10); }
-function addDays(date, amount) { const next = new Date(date); next.setUTCDate(next.getUTCDate() + amount); return next; }
-function diffDays(a, b) { return Math.round((b - a) / 86400000); }
-function mod(value, length) { return ((value % length) + length) % length; }
-function format(date, options) { return new Intl.DateTimeFormat('en-IE', { ...options, timeZone: 'UTC' }).format(date); }
-
-// Convert a repeating pattern into a day, night, or off shift.
-function patternShift(date, pattern, anchor, switchDays, startsWithDay) {
-  const difference = diffDays(anchor, date);
-  const cycleLength = pattern.reduce((sum, segment) => sum + Math.abs(segment), 0);
-  const cycleDay = mod(difference, cycleLength);
-  let cursor = 0;
-  for (const segment of pattern) {
-    const length = Math.abs(segment);
-    if (cycleDay >= cursor && cycleDay < cursor + length) {
-      if (segment < 0) return OFF;
-      const switchPosition = mod(difference, switchDays * 2);
-      const isDay = startsWithDay ? switchPosition < switchDays : switchPosition >= switchDays;
-      return isDay ? DAY : NIGHT;
-    }
-    cursor += length;
-  }
-  return OFF;
+// ---------- Rendering (v2: previous Shiftly layout, iOS-first) ----------
+function badge(letter, who, shift) { return `<i class="badge ${who} ${shift}" title="${label(shift)}">${letter}</i>`; }
+// Intel and Pfizer always side by side in one row, never stacked.
+function badges(shifts) { return `<span class="badges">${badge('I', 'intel', shifts.intel)}${badge('P', 'pfizer', shifts.pfizer)}</span>`; }
+function monthStart(date) { return utcDate(date.getUTCFullYear(), date.getUTCMonth() + 1, 1); }
+function weekStart(date) { return addDays(date, -((date.getUTCDay() + 6) % 7)); }
+function statusText(shifts) {
+  return bothWorking(shifts) ? 'Both working' : bothOff(shifts) ? 'Both off' : 'One working, one off';
 }
 
-// Calculate each schedule from its configured pattern.
-function intel(date) {
-  const july = utcDate(date.getUTCFullYear(), 7, 1);
-  return date >= july
-    ? patternShift(date, state.settings.intelSecondPattern, july, 28, false)
-    : patternShift(date, state.settings.intelFirstPattern, dateFromInput(state.settings.intelAnchor), 28, false);
-}
-
-function pfizer(date) {
-  const daysFromAnchor = diffDays(dateFromInput(state.settings.pfizerAnchor), date);
-  const pattern = state.settings.pfizerPattern;
-  const cycleLength = pattern.reduce((sum, segment) => sum + Math.abs(segment), 0);
-  const cycleDay = mod(daysFromAnchor, cycleLength);
-  const cycleNumber = Math.floor(daysFromAnchor / cycleLength);
-  let cursor = 0;
-  let workBlock = 0;
-  for (const segment of pattern) {
-    const length = Math.abs(segment);
-    if (cycleDay >= cursor && cycleDay < cursor + length) {
-      if (segment < 0) return OFF;
-      return mod(workBlock + cycleNumber, 2) === 0 ? DAY : NIGHT;
-    }
-    if (segment > 0) workBlock += 1;
-    cursor += length;
-  }
-  return OFF;
-}
-
-function creche(date) {
-  if (date < utcDate(date.getUTCFullYear(), 9, 1)) return OFF;
-  return state.settings.crecheDays.includes(date.getUTCDay()) ? CRECHE : OFF;
-}
-
-// Combine calculated shifts with any date-specific overrides.
-function shiftsFor(date) {
-  const override = state.overrides[dayKey(date)] || {};
-  return { intel: override.intel || intel(date), pfizer: override.pfizer || pfizer(date), creche: override.creche || creche(date) };
-}
-
-function typeLabel(type) { return ({ day: 'DAY', night: 'NIGHT', off: 'OFF', creche: 'ON', hospital: 'HOSPITAL APPOINTMENT', overtime: 'OVERTIME', leave: 'ANNUAL LEAVE' })[type]; }
-function statusDescription(type) { return ({ day: 'Day shift', night: 'Night shift', off: 'Rest day', creche: people().creche })[type]; }
-function escapeHtml(value) { return String(value).replace(/[&<>'"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character]); }
-
-// Refresh all visible calendar content after state changes.
-function render() { renderHero(); renderMonth(); }
-
-// Render the selected-day summary and monthly overlap count.
-function renderHero() {
-  const date = state.selectedDate;
+function cellHtml(date, otherMonth) {
+  const key = dayKey(date);
   const shifts = shiftsFor(date);
-  const note = state.notes[dayKey(date)];
-  const active = Object.entries(shifts).filter(([, type]) => type !== OFF);
-  const title = active.length ? `${active.length} shift${active.length > 1 ? 's' : ''} today` : 'A day to recharge';
-  const isToday = dayKey(date) === dayKey(todayUTC());
-  const month = state.displayedMonth;
-  const days = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0)).getUTCDate();
-  let overlapCount = 0;
-  for (let day = 1; day <= days; day += 1) {
-    const monthDate = utcDate(month.getUTCFullYear(), month.getUTCMonth() + 1, day);
-    const monthShifts = shiftsFor(monthDate);
-    if (monthShifts.intel !== OFF && monthShifts.pfizer !== OFF) overlapCount += 1;
-  }
-  const noteDetails = note?.title || note?.time || note?.location || note?.text;
-  const noteLabel = note?.title || note?.text;
-  document.querySelector('#nextShift').innerHTML = `<p class="overline">${isToday ? 'TODAY · ' : ''}${format(date, { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase()}</p><div class="shift-main"><div><p class="shift-name">${isToday ? title : 'Pattern for this day'}</p><p class="shift-meta">${active.length ? `${active.length} scheduled` : 'No scheduled shifts'}</p></div><div class="header-summary"><span class="overlap-summary" aria-label="${overlapCount} shift overlap days">${overlapCount} overlap</span></div></div><div class="selected-shifts" aria-label="Calendars">${Object.entries(shifts).map(([name, type]) => `<button class="selected-shift ${type} calendar-toggle ${state.visibility[name] ? 'selected' : ''}" type="button" data-calendar="${name}" aria-pressed="${state.visibility[name]}" aria-label="${escapeHtml(people()[name])} calendar ${state.visibility[name] ? 'visible' : 'hidden'}"><strong>${personInitial(people()[name])} · ${escapeHtml(people()[name])}</strong><span>${typeLabel(type)}</span></button>`).join('')}</div><p class="selected-note">${noteDetails ? `<strong>${note?.title ? escapeHtml(note.title) : (note.type === 'note' ? 'NOTE' : typeLabel(note.type) || note.type.toUpperCase())}</strong>${noteLabel && note?.title && note?.text ? ` ${escapeHtml(note.text)}` : ''}${note?.time ? ` · ${escapeHtml(note.time)}` : ''}${note?.location ? ` · ${escapeHtml(note.location)}` : ''}${!note?.title && note?.text ? ` ${escapeHtml(note.text)}` : ''}` : 'No details'}</p>`;
-  document.querySelectorAll('.calendar-toggle').forEach(button => button.addEventListener('click', toggleCalendarVisibility));
+  const classes = ['cell', otherMonth ? 'other' : '', bothWorking(shifts) ? 'both' : '',
+    key === dayKey(today()) ? 'today' : '', key === dayKey(state.selected) ? 'selected' : ''].join(' ');
+  return `<button type="button" class="${classes}" data-date="${key}"
+    aria-label="${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}: Intel ${label(shifts.intel)}, Pfizer ${label(shifts.pfizer)}">
+    <span class="num">${date.getUTCDate()}</span>${badges(shifts)}${state.notes[key] ? '<span class="note-dot"></span>' : ''}</button>`;
 }
-
-// Build the calendar grid, including notes, markers, and overlaps.
 function renderMonth() {
-  const view = state.displayedMonth;
-  document.querySelector('#monthHeading').textContent = format(view, { month: 'long', year: 'numeric' });
-  const names = people();
-  const grid = document.querySelector('#calendarGrid');
-  grid.innerHTML = '';
-  const startOffset = (view.getUTCDay() + 6) % 7;
-  const start = addDays(view, -startOffset);
-  const today = todayUTC();
-  for (let index = 0; index < 42; index += 1) {
-    const date = addDays(start, index);
-    const shifts = shiftsFor(date);
-    const inMonth = date.getUTCMonth() === view.getUTCMonth();
-    const button = document.createElement('button');
-    button.type = 'button';
-    const overlap = state.visibility.intel && state.visibility.pfizer && shifts.intel !== OFF && shifts.pfizer !== OFF;
-    button.className = `calendar-day${inMonth ? '' : ' outside'}${dayKey(date) === dayKey(today) ? ' today' : ''}${dayKey(date) === dayKey(state.selectedDate) ? ' selected' : ''}${overlap ? ' overlap' : ''}`;
-    button.innerHTML = `${state.notes[dayKey(date)] ? '<i class="note-indicator" aria-label="Note added"></i>' : ''}<span class="date-number">${date.getUTCDate()}</span><span class="day-dots">${Object.entries(shifts).filter(([name]) => state.visibility[name]).map(([name, type]) => `<i class="dot ${name} ${type}" aria-label="${escapeHtml(names[name])} ${typeLabel(type)}">${personInitial(names[name])}</i>`).join('')}</span>`;
-    button.addEventListener('click', () => {
-      const key = dayKey(date);
-      const now = Date.now();
-      const sameDateClickedTwice = lastCalendarClick.key === key && now - lastCalendarClick.time < 450;
-      lastCalendarClick = { key, time: now };
-      state.selectedDate = date;
-      if (sameDateClickedTwice) openEditor();
-      else render();
-    });
-    grid.appendChild(button);
+  const start = monthStart(state.cursor);
+  const lead = (start.getUTCDay() + 6) % 7; // Monday first
+  const first = addDays(start, -lead);
+  let html = '<div class="weekdays" aria-hidden="true">' + ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(d => `<span>${d}</span>`).join('') + '</div><div class="month-grid">';
+  for (let i = 0; i < 42; i++) {
+    const date = addDays(first, i);
+    html += cellHtml(date, date.getUTCMonth() !== start.getUTCMonth());
   }
+  return html + '</div>';
 }
-function toggleCalendarVisibility(event) { const name = event.currentTarget.dataset.calendar; state.visibility[name] = !state.visibility[name]; localStorage.setItem('shiftly-calendar-visibility', JSON.stringify(state.visibility)); render(); }
+function dayRowHtml(date, whenHtml) {
+  const key = dayKey(date);
+  const shifts = shiftsFor(date);
+  const tag = bothWorking(shifts) ? '<span class="tag">Both working</span>'
+    : bothOff(shifts) ? '<span class="tag off-tag">Both off</span>' : '';
+  return `<button type="button" class="day-row ${bothWorking(shifts) ? 'both' : ''} ${key === dayKey(today()) ? 'today' : ''} ${key === dayKey(state.selected) ? 'selected' : ''}" data-date="${key}">
+    <span class="when">${whenHtml}</span>${badges(shifts)}
+    <span class="what">${label(shifts.intel)} / ${label(shifts.pfizer)}</span>
+    ${state.notes[key] ? '<span class="note-dot"></span>' : ''}${tag}</button>`;
+}
+function renderWeek() {
+  const start = weekStart(state.cursor);
+  let html = '<div class="day-rows">';
+  for (let i = 0; i < 7; i++) {
+    const date = addDays(start, i);
+    html += dayRowHtml(date, `<b>${fmt(date, { weekday: 'short' })} ${date.getUTCDate()}</b><span>${fmt(date, { month: 'short' })}${dayKey(date) === dayKey(today()) ? ' · Today' : ''}</span>`);
+  }
+  return html + '</div>';
+}
+function renderSchedule() {
+  let html = '<div class="day-rows">';
+  for (let i = 0; i < 60; i++) {
+    const date = addDays(state.cursor, i);
+    html += dayRowHtml(date, `<b>${fmt(date, { weekday: 'short', day: 'numeric', month: 'short' })}</b><span>${dayKey(date) === dayKey(today()) ? 'Today' : fmt(date, { year: 'numeric' })}</span>`);
+  }
+  return html + '</div>';
+}
+function renderDayView() {
+  const date = state.selected;
+  return '<div class="day-rows">' + dayRowHtml(date,
+    `<b>${fmt(date, { weekday: 'long' })}</b><span>${fmt(date, { day: 'numeric', month: 'long', year: 'numeric' })}</span>`) + '</div>';
+}
 
-// Update the selected day and return the view to the top.
-function selectDay(date) { state.selectedDate = date; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
-// Open and populate the schedule settings sheet.
-function openSettings() {
-  const settings = state.settings;
-  document.querySelector('#intelNameLabel').firstChild.textContent = `${settings.intelName} calendar name`;
-  document.querySelector('#intelFirstPatternLabel').firstChild.textContent = `${settings.intelName} pattern — January to June`;
-  document.querySelector('#intelSecondPatternLabel').firstChild.textContent = `${settings.intelName} pattern — July to December`;
-  document.querySelector('#intelAnchorLabel').firstChild.textContent = `${settings.intelName} anchor date`;
-  document.querySelector('#pfizerNameLabel').firstChild.textContent = `${settings.pfizerName} calendar name`;
-  document.querySelector('#pfizerAnchorLabel').firstChild.textContent = `${settings.pfizerName} cycle anchor date`;
-  document.querySelector('#pfizerPatternLabel').firstChild.textContent = `${settings.pfizerName} shift pattern`;
-  document.querySelector('#crecheNameLabel').firstChild.textContent = `${settings.crecheName} calendar name`;
-  document.querySelector('#crecheDaysLabel').firstChild.textContent = `${settings.crecheName} working days`;
-  document.querySelector('#intelName').value = settings.intelName;
-  document.querySelector('#pfizerName').value = settings.pfizerName;
-  document.querySelector('#crecheName').value = settings.crecheName;
-  document.querySelector('#intelFirstPattern').value = settings.intelFirstPattern.join(', ');
-  document.querySelector('#intelSecondPattern').value = settings.intelSecondPattern.join(', ');
-  document.querySelector('#intelAnchor').value = settings.intelAnchor;
-  document.querySelector('#pfizerAnchor').value = settings.pfizerAnchor;
-  document.querySelector('#pfizerPattern').value = settings.pfizerPattern.join(', ');
-  document.querySelector('#themeToggle').checked = state.theme === 'dark';
-  document.querySelector('#crecheDays').value = settings.crecheDays.join(', ');
-  document.querySelector('#sheetScrim').classList.remove('is-hidden'); document.querySelector('#settingsSheet').classList.remove('is-hidden');
-}
-function closeSettings() { document.querySelector('#sheetScrim').classList.add('is-hidden'); document.querySelector('#settingsSheet').classList.add('is-hidden'); }
-function openHelp() { document.querySelector('#sheetScrim').classList.remove('is-hidden'); document.querySelector('#helpSheet').classList.remove('is-hidden'); }
-function closeHelp() { document.querySelector('#sheetScrim').classList.add('is-hidden'); document.querySelector('#helpSheet').classList.add('is-hidden'); }
-// Open the selected-day editor with current shifts and note details.
-function openEditor() {
-  const date = state.selectedDate; const shifts = shiftsFor(date);
-  document.querySelector('#dayEditorTitle').textContent = format(date, { day: 'numeric', month: 'long' });
-  document.querySelector('#editorContent').innerHTML = Object.entries(shifts).map(([name, type]) => {
-    const allowed = name === 'creche' ? [DAY, OFF] : [DAY, NIGHT, OFF];
-    return `<div class="sheet-row"><div><strong>${escapeHtml(people()[name])}</strong><span>Pattern: ${statusDescription(type)}</span></div><div class="sheet-toggle">${allowed.map(option => `<button class="type-button ${option === type ? 'selected' : ''}" data-person="${name}" data-type="${option}">${typeLabel(option)}</button>`).join('')}</div></div>`;
-  }).join('');
-  document.querySelectorAll('.type-button').forEach(button => button.addEventListener('click', saveDayOverride));
-  const note = state.notes[dayKey(date)] || { type: 'note', text: '', title: '', time: '', location: '' };
-  document.querySelector('#noteDate').value = dayKey(date);
-  document.querySelector('#noteTitle').value = note.title || '';
-  document.querySelector('#noteTime').value = note.time || '';
-  document.querySelector('#noteLocation').value = note.location || '';
-  document.querySelector('#sheetScrim').classList.remove('is-hidden'); document.querySelector('#dayEditor').classList.remove('is-hidden');
-}
-function closeEditor() { document.querySelector('#sheetScrim').classList.add('is-hidden'); document.querySelector('#dayEditor').classList.add('is-hidden'); }
-// Keep generated leave/overtime notes synchronized with shift overrides.
-function syncAutomaticNote(key, date) {
+function renderHero() {
+  const date = state.selected;
+  const key = dayKey(date);
+  const shifts = shiftsFor(date);
   const override = state.overrides[key] || {};
-  const toggledPeople = ['intel', 'pfizer'].filter(person => override[person] && override[person] !== ({ intel, pfizer, creche })[person](date));
-  const note = state.notes[key];
-  const names = people();
-  const isAutomatic = note?.automatic || new RegExp(`^(${[names.intel, names.pfizer].map(escapeRegExp).join('|')}) (Leave|OT)(, (${[names.intel, names.pfizer].map(escapeRegExp).join('|')}) (Leave|OT))*$`).test(note?.text || '');
-  if (toggledPeople.length) {
-    const allOff = toggledPeople.every(person => override[person] === OFF);
-    const noteType = allOff ? 'leave' : 'overtime';
-    const title = toggledPeople.map(person => `${people()[person]} ${override[person] === OFF ? 'Annual Leave' : 'Overtime'}`).join(', ');
-    state.notes[key] = { type: noteType, title, text: toggledPeople.map(person => `${people()[person]} ${override[person] === OFF ? 'Leave' : 'OT'}`).join(', '), automatic: true };
-  } else if (isAutomatic) delete state.notes[key];
+  const note = state.notes[key] || {};
+  const start = monthStart(state.cursor);
+  const daysInMonth = utcDate(start.getUTCFullYear(), start.getUTCMonth() + 2, 0).getUTCDate();
+  let bothWorkCount = 0;
+  for (let i = 0; i < daysInMonth; i++) {
+    if (bothWorkingEffective(shiftsFor(addDays(start, i)))) bothWorkCount++;
+  }
+  // Clash-first summary: next both-working day leads; both-off days are
+  // secondary, inside the overlay the summary opens.
+  const clash = nextClash(shiftsFor, today());
+  const clashWhen = !clash ? 'No clashes ahead'
+    : dayKey(clash.date) === dayKey(today())
+      ? `Clash <b>today${clash.stretch && clash.stretch.length > 1 ? ` · ${clash.stretch.length}-day stretch` : ''}</b>`
+      : `Next clash <b>${fmt(clash.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${countdownLabel(today(), clash.date)}</b>`;
+  const statusCls = bothOff(shifts) ? 'both-off' : bothWorking(shifts) ? 'both-work' : '';
+  const noteText = [note.title, note.time, note.location, note.text].filter(Boolean).join(' · ');
+  $('#hero').innerHTML = `
+    <div class="hero-top">
+      <div>
+        <p class="hero-date">${key === dayKey(today()) ? 'Today · ' : ''}${fmt(date, { weekday: 'short', day: 'numeric', month: 'short' })}</p>
+        <p class="hero-meta">${fmt(date, { year: 'numeric' })}${pfizerIsProjection(date) ? ' · Pfizer is a pattern projection' : ''}</p>
+      </div>
+      <span class="hero-status ${statusCls}">${statusText(shifts)}</span>
+    </div>
+    <div class="hero-shifts">
+      <button type="button" class="hero-shift ${shifts.intel}" data-edit-day aria-label="Edit ${esc(state.settings.intelName)}">
+        ${badge('I', 'intel', shifts.intel)}<span><b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}${override.intel ? ' · edited' : ''}</span></span>
+      </button>
+      <button type="button" class="hero-shift ${shifts.pfizer}" data-edit-day aria-label="Edit ${esc(state.settings.pfizerName)}">
+        ${badge('P', 'pfizer', shifts.pfizer)}<span><b>${esc(state.settings.pfizerName)}</b><span>${label(shifts.pfizer)}${override.pfizer ? ' · edited' : ''}</span></span>
+      </button>
+    </div>
+    ${noteText ? `<p class="hero-note"><strong>NOTE</strong>${esc(noteText)}</p>` : ''}
+    <button type="button" class="hero-summary" id="heroSummary" aria-haspopup="dialog" aria-label="Upcoming clash days and days off together">
+      <span><b>${bothWorkCount}</b> clash day${bothWorkCount === 1 ? '' : 's'}</span>
+      <span>${clashWhen} ▸</span>
+    </button>`;
+  $('#heroSummary').onclick = openUpcoming;
+  document.querySelectorAll('[data-edit-day]').forEach(el => el.onclick = () => openDaySheet(state.selected));
 }
-function escapeRegExp(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-// Save a shift toggle, or remove it when the original pattern is selected.
-function saveDayOverride(event) { const { person, type } = event.currentTarget.dataset; const key = dayKey(state.selectedDate); rememberDayUndo(key); const originalType = ({ intel, pfizer, creche })[person](state.selectedDate); if (type === originalType) { if (state.overrides[key]) { delete state.overrides[key][person]; if (!Object.keys(state.overrides[key]).length) delete state.overrides[key]; } } else { state.overrides[key] = { ...(state.overrides[key] || {}), [person]: type }; } syncAutomaticNote(key, state.selectedDate); localStorage.setItem('shiftly-overrides', JSON.stringify(state.overrides)); localStorage.setItem('shiftly-notes', JSON.stringify(state.notes)); saveCloudState(); openEditor(); render(); }
-function resetSelectedDay() { const key = dayKey(state.selectedDate); rememberDayUndo(key); delete state.overrides[key]; delete state.notes[key]; localStorage.setItem('shiftly-overrides', JSON.stringify(state.overrides)); localStorage.setItem('shiftly-notes', JSON.stringify(state.notes)); saveCloudState(); closeEditor(); render(); }
-function saveNote() { const key = dayKey(state.selectedDate); rememberDayUndo(key); const title = document.querySelector('#noteTitle').value.trim(); const time = document.querySelector('#noteTime').value; const location = document.querySelector('#noteLocation').value.trim(); state.notes[key] = { type: 'hospital', text: '', title, time, location }; localStorage.setItem('shiftly-notes', JSON.stringify(state.notes)); saveCloudState(); closeEditor(); render(); }
-function parsePattern(value) { const pattern = value.split(',').map(item => Number(item.trim())); if (!pattern.length || pattern.some(item => !Number.isInteger(item) || item === 0)) throw new Error('Use comma-separated non-zero whole numbers.'); return pattern; }
-function parseCrecheDays(value) { const parts = value.split(',').map(item => item.trim()); if (!parts.length || parts.some(part => part === '')) throw new Error('Use unique comma-separated weekday numbers from 0 to 6.'); const days = parts.map(Number); if (days.some(day => !Number.isInteger(day) || day < 0 || day > 6) || new Set(days).size !== days.length) throw new Error('Use unique comma-separated weekday numbers from 0 to 6.'); return days; }
-function dateFromInput(value) { const [year, month, day] = value.split('-').map(Number); return utcDate(year, month, day); }
-// Validate and persist edited patterns and appearance settings.
-function saveSettings(event) {
-  event.preventDefault();
-  try {
-    const names = { intelName: document.querySelector('#intelName').value.trim(), pfizerName: document.querySelector('#pfizerName').value.trim(), crecheName: document.querySelector('#crecheName').value.trim() };
-    if (Object.values(names).some(name => !name)) throw new Error('Calendar names cannot be empty.');
-    const nextSettings = { ...names, intelFirstPattern: parsePattern(document.querySelector('#intelFirstPattern').value), intelSecondPattern: parsePattern(document.querySelector('#intelSecondPattern').value), intelAnchor: document.querySelector('#intelAnchor').value, pfizerAnchor: document.querySelector('#pfizerAnchor').value, pfizerPattern: parsePattern(document.querySelector('#pfizerPattern').value), crecheDays: parseCrecheDays(document.querySelector('#crecheDays').value) };
-    rememberUndo();
-    state.settings = nextSettings;
-    setTheme(document.querySelector('#themeToggle').checked ? 'dark' : 'light');
-    localStorage.setItem('shiftly-settings', JSON.stringify(state.settings)); saveCloudState(); closeSettings(); render();
-  } catch (error) { alert(error.message); }
+
+// ---------- Upcoming overlay: clashes first, both-off secondary ----------
+// Opens as a frosted sheet over the calendar; never expands inline, so
+// the calendar never shifts down.
+function openUpcoming() {
+  const t = today();
+  const clashes = upcomingClashes(shiftsFor, t, 8);
+  const stretches = clashStretches(shiftsFor, t, 4);
+  const stretchWarn = bothWorkingStretch(shiftsFor, t, 14, 5);
+  const offs = upcomingBothOff(shiftsFor, t, 8);
+  const stretchFor = d => stretches.find(s => d >= s.start && d <= s.end && s.length > 1);
+  const clashRow = c => {
+    const st = stretchFor(c.date);
+    return `<button type="button" class="upcoming-row" data-upcoming-date="${dayKey(c.date)}">
+      ${badges({ intel: c.intel, pfizer: c.pfizer })}
+      <span class="upcoming-when"><b>${fmt(c.date, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+      <small>${esc(names().intel)} ${shiftLabel(c.intel)} · ${esc(names().pfizer)} ${shiftLabel(c.pfizer)}${st ? ` · ${st.length}-day stretch` : ''}</small></span>
+      ${c.kind === 'hard' ? '<span class="tag hard-tag">Hard clash</span>' : ''}
+      <b class="upcoming-count">${countdownLabel(t, c.date)}</b></button>`;
+  };
+  const offRow = d => `<button type="button" class="upcoming-row" data-upcoming-date="${dayKey(d)}">
+      ${badges(shiftsFor(d))}
+      <span class="upcoming-when"><b>${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+      <small>Both off</small></span>
+      <b class="upcoming-count">${countdownLabel(t, d)}</b></button>`;
+  $('#upcomingBody').innerHTML = `
+    <p class="bd-head">Clash days — both working</p>
+    ${stretchWarn ? `<p class="bd-warn">⚠ Both working ${stretchWarn.length} days in a row, ${fmt(stretchWarn.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(stretchWarn.end, { weekday: 'short', day: 'numeric', month: 'short' })}.</p>` : ''}
+    ${clashes.length ? clashes.map(clashRow).join('') : '<p class="sheet-status">No clash days in the next year.</p>'}
+    <p class="bd-head">Days off together</p>
+    ${offs.length ? offs.map(offRow).join('') : '<p class="sheet-status">None found in the next year.</p>'}
+    <div class="bd-actions">
+      <button type="button" id="openPlanner">Leave planner</button>
+      <button type="button" id="openActivity2">Activity</button>
+    </div>`;
+  openSheet('#upcomingSheet');
+  document.querySelectorAll('[data-upcoming-date]').forEach(el => el.onclick = () => {
+    closeSheets2();
+    state.selected = parseKey(el.dataset.upcomingDate);
+    state.cursor = state.selected;
+    render();
+    openDaySheet(state.selected);
+  });
+  $('#openPlanner').onclick = () => { closeSheets2(); openPlanner(); };
+  $('#openActivity2').onclick = () => { closeSheets2(); openActivity(); };
 }
-// Restore defaults and remove every saved calendar customization.
-function resetAllChanges() {
-  if (!confirm('Reset patterns, shift changes, notes, and theme to the defaults?')) return;
-  rememberUndo();
-  state.settings = { ...DEFAULT_SETTINGS, intelName: DEFAULT_PEOPLE.intel, pfizerName: DEFAULT_PEOPLE.pfizer, crecheName: DEFAULT_PEOPLE.creche, intelFirstPattern: [...DEFAULT_SETTINGS.intelFirstPattern], intelSecondPattern: [...DEFAULT_SETTINGS.intelSecondPattern], pfizerPattern: [...DEFAULT_SETTINGS.pfizerPattern], crecheDays: [...DEFAULT_SETTINGS.crecheDays] };
-  state.overrides = {};
-  state.notes = {};
-  setTheme('dark');
-  localStorage.removeItem('shiftly-settings');
-  localStorage.removeItem('shiftly-overrides');
-  localStorage.removeItem('shiftly-notes');
-  localStorage.removeItem('shiftly-calendar-visibility');
-  state.visibility = { intel: true, pfizer: true, creche: true };
-  saveCloudState();
-  openSettings();
+
+// ---------- Day sheet (tap a date, or the + button) ----------
+let sheetDraft = null;
+function segHtml(who, current) {
+  const main = [['', 'Pattern'], [DAY, 'Day'], [NIGHT, 'Night'], [OFF, 'Off']];
+  const more = [['leave', 'Leave'], ['hospital', 'Hospital'], ['overtime', 'Overtime']];
+  const btn = ([v, t]) => `<button type="button" data-seg="${who}" data-value="${v}"
+    class="${(current || '') === v ? `selected ${v}` : ''}" aria-pressed="${(current || '') === v}">${t}</button>`;
+  return `<div class="seg">${main.map(btn).join('')}</div><div class="seg-more">${more.map(btn).join('')}</div>`;
+}
+function openDaySheet(date, focusNote = false) {
+  const key = dayKey(date);
+  const shifts = shiftsFor(date);
+  const override = state.overrides[key] || {};
+  const note = state.notes[key] || {};
+  sheetDraft = { key, intel: override.intel || '', pfizer: override.pfizer || '' };
+  $('#sheetOverline').textContent = focusNote ? 'ADD EVENT / NOTE' : 'EDIT DAY';
+  $('#sheetTitle').textContent = fmt(date, { weekday: 'long', day: 'numeric', month: 'long' });
+  $('#sheetBody').innerHTML = `
+    <p class="sheet-status">${statusText(shifts)}${pfizerIsProjection(date) ? ' · Pfizer date is a pattern projection' : ''}</p>
+    ${(() => { const e = lastEditForDay(state.activity, key); return e ? `<p class="sheet-edited">Last edited by ${esc(e.byId === myId() ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>` : ''; })()}
+    <div class="sheet-row">
+      <div class="sheet-row-head">${badge('I', 'intel', shifts.intel)}<b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}</span></div>
+      ${segHtml('intel', sheetDraft.intel)}
+    </div>
+    <div class="sheet-row">
+      <div class="sheet-row-head">${badge('P', 'pfizer', shifts.pfizer)}<b>${esc(state.settings.pfizerName)}</b><span>${label(shifts.pfizer)}</span></div>
+      ${segHtml('pfizer', sheetDraft.pfizer)}
+    </div>
+    <div class="note-fields">
+      <label>Event / note title<input id="noteTitle" type="text" placeholder="e.g. Appointment, annual leave" value="${esc(note.title || '')}"></label>
+      <div class="cols">
+        <label>Time (optional)<input id="noteTime" type="time" value="${esc(note.time || '')}"></label>
+        <label>Location<input id="noteLocation" type="text" placeholder="Optional" value="${esc(note.location || '')}"></label>
+      </div>
+      <label>Details<textarea id="noteText" rows="2" placeholder="Optional details">${esc(note.text || '')}</textarea></label>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="save-button" id="sheetSave">Save day</button>
+      <button type="button" class="reset-button" id="sheetClear">Reset this day to the pattern</button>
+    </div>`;
+  document.querySelectorAll('[data-seg]').forEach(b => b.onclick = () => {
+    sheetDraft[b.dataset.seg] = b.dataset.value;
+    document.querySelectorAll(`[data-seg="${b.dataset.seg}"]`).forEach(x => {
+      const on = x === b;
+      x.className = on ? `selected ${x.dataset.value}` : '';
+      x.setAttribute('aria-pressed', on);
+    });
+  });
+  $('#sheetSave').onclick = () => {
+    const beforeShifts = shiftsFor(date);
+    const noteBefore = state.notes[key] ? { ...state.notes[key] } : null;
+    const next = {};
+    if (sheetDraft.intel) next.intel = sheetDraft.intel;
+    if (sheetDraft.pfizer) next.pfizer = sheetDraft.pfizer;
+    if (Object.keys(next).length) state.overrides[key] = next; else delete state.overrides[key];
+    const title = $('#noteTitle').value.trim(), time = $('#noteTime').value,
+      location = $('#noteLocation').value.trim(), text = $('#noteText').value.trim();
+    if (title || time || location || text) {
+      const noteData = { ...(state.notes[key] || {}), title, location, text };
+      if (time) noteData.time = time; else delete noteData.time; // time is optional; omit when empty
+      state.notes[key] = noteData;
+    } else delete state.notes[key];
+    recordActivity(diffDayChanges({
+      dateLabel: fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }), names: names(),
+      before: beforeShifts, after: shiftsFor(date),
+      noteBefore, noteAfter: state.notes[key] || null
+    }), key);
+    saveCloudState();
+    closeDaySheet();
+    render();
+  };
+  $('#sheetClear').onclick = () => {
+    const had = state.overrides[key] || state.notes[key];
+    delete state.overrides[key]; delete state.notes[key];
+    if (had) recordActivity(diffDayChanges({
+      dateLabel: fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }), names: names(),
+      before: {}, after: {}, reset: true
+    }), key);
+    saveCloudState(); closeDaySheet(); render();
+  };
+  $('#sheetScrim').classList.remove('is-hidden');
+  $('#daySheet').classList.remove('is-hidden');
+  document.body.style.overflow = 'hidden';
+  if (focusNote) setTimeout(() => $('#noteTitle').focus({ preventScroll: true }), 60);
+}
+function closeDaySheet() {
+  $('#sheetScrim').classList.add('is-hidden');
+  $('#daySheet').classList.add('is-hidden');
+  document.body.style.overflow = '';
+  sheetDraft = null;
+}
+
+function render() {
+  document.querySelectorAll('nav[aria-label="Main"] .nav').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
+  const start = monthStart(state.cursor);
+  $('#monthHeading').textContent = state.view === 'week'
+    ? `${fmt(weekStart(state.cursor), { day: 'numeric', month: 'short' })} – ${fmt(addDays(weekStart(state.cursor), 6), { day: 'numeric', month: 'short' })}`
+    : fmt(state.view === 'day' ? state.selected : start, { month: 'long', year: 'numeric' });
+  renderHero();
+  $('#calendar').innerHTML = state.view === 'month' ? renderMonth()
+    : state.view === 'week' ? renderWeek()
+    : state.view === 'schedule' ? renderSchedule() : renderDayView();
+  document.querySelectorAll('[data-date]').forEach(el => el.onclick = () => {
+    state.selected = parseKey(el.dataset.date);
+    state.cursor = state.selected;
+    render();
+    openDaySheet(state.selected);
+  });
+}
+function move(amount) {
+  if (state.view === 'month') state.cursor = utcDate(state.cursor.getUTCFullYear(), state.cursor.getUTCMonth() + 1 + amount, 1);
+  else if (state.view === 'week') state.cursor = addDays(state.cursor, 7 * amount);
+  else if (state.view === 'day') { state.selected = addDays(state.selected, amount); state.cursor = state.selected; }
+  else state.cursor = addDays(state.cursor, 30 * amount);
   render();
 }
-function todayUTC() { const local = new Date(); return utcDate(local.getFullYear(), local.getMonth() + 1, local.getDate()); }
-function goToday() { const today = todayUTC(); state.displayedMonth = utcDate(today.getUTCFullYear(), today.getUTCMonth() + 1, 1); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
-function changeMonth(amount) { state.displayedMonth = utcDate(state.displayedMonth.getUTCFullYear(), state.displayedMonth.getUTCMonth() + amount + 1, 1); renderMonth(); renderHero(); }
-function setTheme(theme) { const nextTheme = theme === 'light' ? 'light' : 'dark'; state.theme = nextTheme; document.documentElement.dataset.theme = nextTheme; localStorage.setItem('shiftly-theme', nextTheme); const toggle = document.querySelector('#themeToggle'); if (toggle) toggle.checked = nextTheme === 'dark'; const label = document.querySelector('#themeModeLabel'); if (label) label.textContent = nextTheme === 'dark' ? 'Dark' : 'Light'; }
-function exportColor(type) { return ({ day: '#ffb36b', night: '#6e5ae6', off: '#e4e6e3', creche: '#f47e96' })[type]; }
-// Create the SVG used by image and print/PDF exports.
-function yearSvg(year) {
-  const width = 1200, height = 1540, columns = 3, cardW = 350, cardH = 345, gapX = 35, gapY = 35, startX = 55, startY = 120;
-  const names = people();
-  let content = `<rect width="${width}" height="${height}" fill="#f8f8f6"/><text x="55" y="65" font-family="Arial,sans-serif" font-size="35" font-weight="700" fill="#19212d">Shiftly · ${year}</text><text x="55" y="92" font-family="Arial,sans-serif" font-size="15" fill="#78818c">${escapeHtml(names.intel)}, ${escapeHtml(names.pfizer)} and ${escapeHtml(names.creche)} shift calendar</text>`;
-  for (let month = 0; month < 12; month += 1) {
-    const x = startX + (month % columns) * (cardW + gapX), y = startY + Math.floor(month / columns) * (cardH + gapY);
-    const first = utcDate(year, month + 1, 1), offset = (first.getUTCDay() + 6) % 7, start = addDays(first, -offset);
-    content += `<rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="20" fill="#fff" stroke="#e8e8e4"/><text x="${x + 18}" y="${y + 30}" font-family="Arial,sans-serif" font-size="19" font-weight="700" fill="#19212d">${format(first,{month:'long'})}</text>`;
-    ['M','T','W','T','F','S','S'].forEach((label, i) => { content += `<text x="${x + 26 + i * 45}" y="${y + 58}" text-anchor="middle" font-family="Arial" font-size="10" fill="#78818c">${label}</text>`; });
-    for (let index = 0; index < 42; index += 1) { const date = addDays(start, index), shifts = shiftsFor(date), cellX = x + 10 + (index % 7) * 47, cellY = y + 70 + Math.floor(index / 7) * 43, faded = date.getUTCMonth() !== month ? .32 : 1; content += `<g opacity="${faded}"><text x="${cellX + 18}" y="${cellY + 14}" text-anchor="middle" font-family="Arial" font-size="11" font-weight="700" fill="#19212d">${date.getUTCDate()}</text>${Object.entries(shifts).filter(([name]) => state.visibility[name]).map(([name,type], pos) => `<circle cx="${cellX + 9 + pos * 10}" cy="${cellY + 29}" r="4" fill="${exportColor(type)}"/><text x="${cellX + 9 + pos * 10}" y="${cellY + 31}" text-anchor="middle" font-family="Arial" font-size="5" font-weight="700" fill="#fff">${personInitial(names[name])}</text>`).join('')}</g>`; }
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${content}</svg>`;
+$('#prevBtn').onclick = () => move(-1);
+$('#nextBtn').onclick = () => move(1);
+$('#todayBtn').onclick = () => { state.cursor = today(); state.selected = today(); state.view = 'month'; render(); };
+$('#monthHeading').onclick = () => { state.cursor = today(); state.selected = today(); render(); };
+$('#fabAdd').onclick = () => openDaySheet(state.selected, true);
+$('#sheetClose').onclick = closeDaySheet;
+$('#sheetScrim').onclick = closeDaySheet;
+document.querySelectorAll('nav[aria-label="Main"] .nav').forEach(b => b.onclick = () => { state.view = b.dataset.view; render(); });
+// Swipe left/right on the calendar to move, like the old Shiftly.
+let touchStartX = null;
+const panel = $('#monthPanel');
+panel.addEventListener('touchstart', e => { touchStartX = e.changedTouches[0].clientX; }, { passive: true });
+panel.addEventListener('touchend', e => {
+  if (touchStartX === null) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  touchStartX = null;
+  if (Math.abs(dx) > 56) move(dx < 0 ? 1 : -1);
+}, { passive: true });
+const openPanel = () => { $('#intelNameInput').value = state.settings.intelName; $('#pfizerNameInput').value = state.settings.pfizerName; $('#leaveIntelInput').value = state.settings.leaveAllowanceIntel ?? 25; $('#leavePfizerInput').value = state.settings.leaveAllowancePfizer ?? 25; refreshNotificationUI(); $('#accountPanel').classList.remove('hidden'); $('#panelClose').focus(); };
+const closePanel = () => { $('#accountPanel').classList.add('hidden'); $('#avatarBtn').focus(); };
+$('#avatarBtn').onclick = openPanel;
+$('#panelClose').onclick = closePanel;
+$('#panelShade').onclick = closePanel;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); closeDaySheet(); closeSheets2(); } });
+$('#saveNames').onclick = () => {
+  state.settings.intelName = $('#intelNameInput').value.trim() || 'Intel';
+  state.settings.pfizerName = $('#pfizerNameInput').value.trim() || 'Pfizer';
+  const li = parseInt($('#leaveIntelInput').value, 10), lp = parseInt($('#leavePfizerInput').value, 10);
+  if (Number.isFinite(li) && li >= 0) state.settings.leaveAllowanceIntel = li;
+  if (Number.isFinite(lp) && lp >= 0) state.settings.leaveAllowancePfizer = lp;
+  saveCloudState(); render(); closePanel();
+};
+$('#googleSignIn').onclick = signInWithGoogle;
+$('#signOutButton').onclick = signOutUser;
+// ---------- Activity feed ----------
+function openSheet(id) { $('#sheetScrim2').classList.remove('is-hidden'); $(id).classList.remove('is-hidden'); document.body.style.overflow = 'hidden'; }
+function closeSheets2() { $('#sheetScrim2').classList.add('is-hidden'); $('#activitySheet').classList.add('is-hidden'); $('#plannerSheet').classList.add('is-hidden'); $('#upcomingSheet').classList.add('is-hidden'); document.body.style.overflow = ''; }
+// Swipe down on a sheet's grab handle to dismiss it.
+document.querySelectorAll('.day-sheet .sheet-handle').forEach(handle => {
+  let startY = null;
+  handle.addEventListener('touchstart', e => { startY = e.changedTouches[0].clientY; }, { passive: true });
+  handle.addEventListener('touchend', e => {
+    if (startY !== null && e.changedTouches[0].clientY - startY > 56) { closeDaySheet(); closeSheets2(); }
+    startY = null;
+  }, { passive: true });
+});
+function openActivity() {
+  const seen = seenAt();
+  $('#activityBody').innerHTML = state.activity.length ? state.activity.map(e => {
+    const mine = e.byId === myId();
+    const fresh = !mine && (!seen || Date.parse(e.at) > Date.parse(seen));
+    return `<div class="activity-row ${fresh ? 'is-fresh' : ''}">
+      <span class="activity-avatar">${esc((mine ? 'You' : e.byLabel).trim()[0].toUpperCase())}</span>
+      <div><p>${esc(e.text)}</p><small>${esc(mine ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${fresh ? ' · new' : ''}</small></div>
+    </div>`;
+  }).join('') : '<p class="sheet-status">No changes yet. Edits you and your partner make will show here.</p>';
+  openSheet('#activitySheet');
+  localStorage.setItem('shiftly-activity-seen-at', new Date().toISOString());
+  updateBell();
 }
-function downloadBlob(blob, filename) { const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = filename; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
-function escapeIcs(value) { return String(value || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
-function unescapeIcs(value) { return value.replace(/\\n/g, '\n').replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\\\/g, '\\'); }
-function exportIcs() {
-  const events = Object.entries(state.notes).filter(([, note]) => note.type === 'hospital').map(([dateKey, note], index) => {
-    const date = dateKey.replace(/-/g, '');
-    const time = String(note.time || String(note.text || '').match(/\b([01]\d|2[0-3]):([0-5]\d)\b/)?.[0] || '').match(/^([01]\d|2[0-3]):([0-5]\d)$/);
-    const start = time ? `DTSTART:${date}T${time[1]}${time[2]}00` : `DTSTART;VALUE=DATE:${date}`;
-    return ['BEGIN:VEVENT', `UID:shiftly-${dateKey}-${index}@shiftly`, `DTSTAMP:${date}T000000Z`, start, `SUMMARY:${escapeIcs(note.title || 'Hospital appointment')}`, note.location ? `LOCATION:${escapeIcs(note.location)}` : '', `DESCRIPTION:${escapeIcs(note.text || '')}`, 'END:VEVENT'].filter(Boolean).join('\r\n');
-  });
-  const calendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Shiftly//Hospital appointments//EN', ...events, 'END:VCALENDAR'].join('\r\n');
-  downloadBlob(new Blob([calendar], { type: 'text/calendar;charset=utf-8' }), 'shiftly-hospital-appointments.ics');
-}
-function importIcs(event) {
-  const file = event.currentTarget.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    const lines = String(reader.result).replace(/\r\n[ \t]/g, '').split(/\r?\n/);
-    let appointment;
-    let imported = 0;
-    lines.forEach(line => {
-      if (line === 'BEGIN:VEVENT') appointment = {};
-      else if (line === 'END:VEVENT' && appointment?.date) { rememberUndo(); state.notes[appointment.date] = { type: 'hospital', text: appointment.description || '' }; imported += 1; appointment = null; }
-      else if (appointment) {
-        const separator = line.indexOf(':');
-        if (separator < 0) return;
-        const key = line.slice(0, separator);
-        const value = unescapeIcs(line.slice(separator + 1));
-        if (key.startsWith('DTSTART')) { const date = value.slice(0, 8); appointment.date = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`; }
-        if (key === 'DESCRIPTION') appointment.description = value;
-      }
-    });
-    if (imported) { localStorage.setItem('shiftly-notes', JSON.stringify(state.notes)); saveCloudState(); render(); }
-    event.currentTarget.value = '';
+$('#bellBtn').onclick = openActivity;
+$('#activityClose').onclick = closeSheets2;
+$('#sheetScrim2').onclick = closeSheets2;
+
+// ---------- Leave planner ----------
+function balances() {
+  const year = today().getUTCFullYear();
+  return {
+    intel: leaveBalance(state.settings.leaveAllowanceIntel, state.overrides, 'intel', year),
+    pfizer: leaveBalance(state.settings.leaveAllowancePfizer, state.overrides, 'pfizer', year)
   };
-  reader.readAsText(file);
 }
-function exportImage() { const year = state.displayedMonth.getUTCFullYear(), svg = yearSvg(year), image = new Image(); image.onload = () => { const canvas = document.createElement('canvas'); canvas.width = 1200; canvas.height = 1540; canvas.getContext('2d').drawImage(image, 0, 0); canvas.toBlob(blob => downloadBlob(blob, `shiftly-${year}.png`), 'image/png'); }; image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`; }
-function exportPdf() { const year = state.displayedMonth.getUTCFullYear(), svg = yearSvg(year), printWindow = window.open('', '_blank'); if (!printWindow) return; printWindow.document.write(`<title>Shiftly ${year}</title><style>@page{size:A4 portrait;margin:8mm}body{margin:0}img{display:block;width:100%;height:auto}</style><img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}">`); printWindow.document.close(); printWindow.onload = () => printWindow.print(); }
+function openPlanner() {
+  const b = balances();
+  const year = today().getUTCFullYear();
+  const bridges = bridgeOpportunities(shiftsFor, today(), { months: 6, maxLeave: 3, top: 5 });
+  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => baseShifts(parseKey(k)) });
+  const balRow = (who, letter) => `<div class="planner-bal">
+      ${badge(letter, who, 'leave')}<div><b>${esc(names()[who])}</b><small>${b[who].used} used of ${b[who].allowance} in ${year}</small></div>
+      <strong class="${b[who].remaining < 0 ? 'negative' : ''}">${b[who].remaining} left</strong></div>`;
+  $('#plannerBody').innerHTML = `
+    ${balRow('intel', 'I')}${balRow('pfizer', 'P')}
+    <p class="bd-head">Best bridge days — next 6 months</p>
+    ${bridges.map(x => `<div class="bridge-row">
+        <div><b>${fmt(x.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(x.end, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+        <small>${x.leaveBy.intel ? `${esc(names().intel)} ${x.leaveBy.intel} leave` : ''}${x.leaveBy.intel && x.leaveBy.pfizer ? ' · ' : ''}${x.leaveBy.pfizer ? `${esc(names().pfizer)} ${x.leaveBy.pfizer} leave` : ''}</small></div>
+        <span class="bridge-score">${x.days} days off<br><small>for ${x.leaveDays} leave</small></span>
+      </div>`).join('') || '<p class="sheet-status">No bridge opportunities found.</p>'}
+    ${warnings.length ? `<p class="bd-head">Warnings</p>${warnings.map(w => `<p class="bd-warn">⚠ ${esc(w)}</p>`).join('')}` : ''}
+    <p class="sheet-status">Allowances are editable in the account panel. Marking Annual leave on a day deducts from that person's balance.</p>`;
+  openSheet('#plannerSheet');
+}
+$('#plannerClose').onclick = closeSheets2;
+$('#upcomingClose').onclick = closeSheets2;
+$('#openPlannerPanel').onclick = () => { closePanel(); openPlanner(); };
+$('#openActivityPanel').onclick = () => { closePanel(); openActivity(); };
 
-// Register the offline app shell when served over HTTP(S).
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js');
-setTheme(state.theme);
+// ---------- Notifications ----------
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.remove('is-hidden');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.add('is-hidden'), 5000);
+}
+async function localNotify(title, body) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.showNotification(title, { body, icon: 'icon.svg', badge: 'icon.svg' });
+    else new Notification(title, { body, icon: 'icon.svg' });
+  } catch (e) { console.warn('Notification failed', e); }
+}
+function onPartnerActivity(entries) {
+  const first = entries[0];
+  toast(`${first.byLabel}: ${first.text}${entries.length > 1 ? ` (+${entries.length - 1} more)` : ''}`);
+  if (document.hidden) localNotify('Shiftly updated', `${first.byLabel}: ${first.text}`);
+}
+function refreshNotificationUI() {
+  const el = $('#notifStatus');
+  if (!('Notification' in window)) { el.textContent = 'Notifications are not supported in this browser.'; return; }
+  el.textContent = Notification.permission === 'granted'
+    ? 'On — partner edits and both-off reminders notify while Shiftly is open or in a background tab.'
+    : Notification.permission === 'denied'
+      ? 'Blocked in browser settings. Allow notifications for this site to turn them on.'
+      : 'Off — enable to get partner-edit and both-off reminders while Shiftly is open.';
+  $('#enableNotifs').classList.toggle('is-hidden', Notification.permission === 'granted');
+  $('#fcmStatus').textContent = FCM_VAPID_KEY
+    ? 'Push registration available.'
+    : 'Closed-app push: pending Firebase console step (VAPID key + sender). See README.';
+}
+$('#enableNotifs').onclick = async () => {
+  if (!('Notification' in window)) return;
+  const perm = await Notification.requestPermission();
+  refreshNotificationUI();
+  if (perm === 'granted') { toast('Notifications on'); registerPushToken(); }
+};
+async function registerPushToken() {
+  if (!FCM_VAPID_KEY || !fb || !firebaseAuth?.currentUser) return;
+  try {
+    const msgMod = await import('https://www.gstatic.com/firebasejs/12.18.0/firebase-messaging.js');
+    const messaging = msgMod.getMessaging();
+    const reg = await navigator.serviceWorker.getRegistration();
+    const token = await msgMod.getToken(messaging, { vapidKey: FCM_VAPID_KEY, serviceWorkerRegistration: reg });
+    if (token) {
+      state.settings.fcmTokens = { ...(state.settings.fcmTokens || {}), [myId()]: token };
+      saveCloudState();
+      $('#fcmStatus').textContent = 'Push token registered for this device.';
+    }
+  } catch (e) { console.warn('FCM token registration failed', e); }
+}
+function dailyReminders() {
+  const key = 'shiftly-reminded-' + dayKey(today());
+  if (localStorage.getItem(key)) return;
+  const tomorrow = addDays(today(), 1);
+  if (bothOffEffective(shiftsFor(tomorrow))) {
+    localNotify('Day off together tomorrow', `${fmt(tomorrow, { weekday: 'long', day: 'numeric', month: 'long' })} — you are both off.`);
+    localStorage.setItem(key, '1');
+  }
+  const b = balances();
+  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => baseShifts(parseKey(k)) });
+  if (warnings.length && 'Notification' in window && Notification.permission === 'granted') localNotify('Leave warning', warnings[0]);
+}
 
-document.querySelector('#previousMonth').addEventListener('click', () => changeMonth(-1));
-document.querySelector('#nextMonth').addEventListener('click', () => changeMonth(1));
-let swipeStartX = null;
-document.querySelector('#addDayButton').addEventListener('click', openEditor);
-document.querySelector('#calendarGrid').addEventListener('touchstart', event => { if (event.touches.length === 1) swipeStartX = event.touches[0].clientX; }, { passive: true });
-document.querySelector('#calendarGrid').addEventListener('touchend', event => { if (swipeStartX === null) return; const distance = event.changedTouches[0].clientX - swipeStartX; swipeStartX = null; if (Math.abs(distance) < 55) return; changeMonth(distance < 0 ? 1 : -1); }, { passive: true });
-document.querySelector('#todayButton').addEventListener('click', goToday);
-document.querySelector('#themeToggle').addEventListener('change', event => setTheme(event.currentTarget.checked ? 'dark' : 'light'));
-document.querySelector('#settingsButton').addEventListener('click', openSettings);
-document.querySelector('#closeSettings').addEventListener('click', closeSettings);
-document.querySelector('#sheetScrim').addEventListener('click', () => { closeSettings(); closeEditor(); closeHelp(); });
-document.querySelector('#helpButton').addEventListener('click', openHelp);
-document.querySelector('#closeHelp').addEventListener('click', closeHelp);
-document.querySelector('#settingsForm').addEventListener('submit', saveSettings);
-document.querySelector('#closeEditor').addEventListener('click', closeEditor);
-document.querySelector('#resetDay').addEventListener('click', resetSelectedDay);
-document.querySelector('#saveNote').addEventListener('click', saveNote);
-document.querySelector('#exportImage').addEventListener('click', exportImage);
-document.querySelector('#exportPdf').addEventListener('click', exportPdf);
-document.querySelector('#resetAllChanges').addEventListener('click', resetAllChanges);
-document.querySelector('#googleSignIn').addEventListener('click', signInWithGoogle);
-document.querySelector('#signOutButton').addEventListener('click', signOutUser);
-document.querySelector('#exportIcs').addEventListener('click', exportIcs);
-document.querySelector('#importIcs').addEventListener('change', importIcs);
+updateAuthStatus(null);
+updateBell();
+refreshNotificationUI();
 render();
+setTimeout(dailyReminders, 3000);
 initializeCloudSync();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
