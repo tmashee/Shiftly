@@ -16,6 +16,10 @@ It is a static web app: there is no build step or application server. The calend
 - Navigate by month, jump to today, or swipe across the calendar on touch devices.
 - Install the app as a standalone progressive web app on supported browsers.
 - View shared data anonymously and sign in with Google to save changes.
+- Activity feed (bell icon): every edit records who changed what and when, stored in the shared document (latest 100); unread partner changes are badged and highlighted. Day sheet shows "Last edited by".
+- Both-off finder: next day off together with countdown, upcoming list, and a warning for long both-working stretches.
+- Leave planner: per-person annual leave allowance/balance (editable in the account panel; marking Annual leave deducts), best bridge-day opportunities for the next 6 months, and clash/wasted-leave warnings.
+- Notifications: in-app toast + unread badge on partner edits; browser notifications (enable in the account panel) for partner edits, both-off tomorrow and leave warnings while the app is open or in a background tab.
 
 ## Run locally
 
@@ -47,7 +51,7 @@ The app uses one shared Firestore document:
 shared/schedule
 ```
 
-The document contains schedule settings, date overrides, notes, and sync metadata. Firestore listeners make updates from another signed-in device appear automatically.
+The document contains schedule settings (including leave allowances and any FCM tokens), date overrides, notes, the activity feed (latest 100 entries), and sync metadata. Firestore listeners make updates from another signed-in device appear automatically.
 
 ### Access model
 
@@ -79,6 +83,7 @@ The service worker caches the app shell for repeat visits. Update the cache name
 
 ```sh
 node test/shifts.test.mjs
+node test/features.test.mjs
 ```
 
 Checks the pattern logic against known dates (Intel nights 21–23 Dec 2026, Pfizer days 23–24 Dec 2026, both off 25–26 Dec 2026, 86 both-off days in 2027).
@@ -86,3 +91,17 @@ Checks the pattern logic against known dates (Intel nights 21–23 Dec 2026, Pfi
 ## Security note
 
 The current rules let any authenticated user (including anonymous) read `shared/schedule`, and any Google account write it. To restrict writes to specific people, tighten `firestore.rules` to an email allowlist, e.g. `request.auth.token.email in ['you@example.com', 'partner@example.com']`, and publish the updated rules.
+
+## Notifications
+
+Live now, no extra setup:
+
+- In-app: toast and bell badge when a partner edit arrives via the Firestore listener.
+- Browser notifications (account panel > Enable notifications): partner edits, "both off tomorrow", and leave warnings — delivered while Shiftly is open or in a background tab.
+
+Closed-app web push is scaffolded but needs two Firebase console steps before it can send:
+
+1. Firebase console > Project settings > Cloud Messaging > Web configuration: generate a Web Push certificate and paste the public (VAPID) key into `FCM_VAPID_KEY` at the top of `app.js`. The app then registers each device's FCM token into `settings.fcmTokens` in the shared document, and `sw.js` already handles incoming pushes.
+2. A sender: a Cloud Function (e.g. on update of `shared/schedule`) that reads `settings.fcmTokens` and sends via FCM to the other person's tokens. Without this, nothing sends pushes when the app is closed — the app does not pretend otherwise.
+
+Note: iOS web push requires the PWA to be installed to the Home Screen (iOS 16.4+).

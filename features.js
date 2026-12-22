@@ -1,0 +1,178 @@
+// Shared-calendar features for Shiftly: activity diffing, both-off finder,
+// leave balances and bridge-day opportunities. Pure logic (no DOM/Firebase)
+// so it can be unit-tested in Node. `shiftsFn(date)` must return the
+// effective shifts { intel, pfizer } including overrides/leave.
+import { DAY, NIGHT, OFF, addDays, dayKey, diffDays } from './shifts.js';
+
+export const ACTIVITY_CAP = 100;
+
+export const SHIFT_LABELS = {
+  day: 'Day', night: 'Night', off: 'Off', unknown: 'Unknown',
+  leave: 'Annual leave', hospital: 'Hospital', overtime: 'Overtime'
+};
+export const shiftLabel = t => SHIFT_LABELS[t] || t;
+
+// Leave counts as off for "off together" purposes.
+export const isOffShift = t => t === OFF || t === 'leave';
+export const isWorkingShift = t => t === DAY || t === NIGHT || t === 'overtime';
+export const bothOffEffective = s => isOffShift(s.intel) && isOffShift(s.pfizer);
+export const bothWorkingEffective = s => isWorkingShift(s.intel) && isWorkingShift(s.pfizer);
+
+// ---------- Activity feed ----------
+let activitySeq = 0;
+export function makeActivityEntry({ at, byId, byLabel, text, dateKey: dk }) {
+  return {
+    id: `${Date.parse(at) || Date.now()}-${byId || 'local'}-${activitySeq++}`,
+    at, byId: byId || 'local', byLabel: byLabel || 'You', text, dateKey: dk || null
+  };
+}
+
+// Human-readable change lines for one day save. `before`/`after` are
+// { intel, pfizer } effective shifts; notes are note objects or null.
+export function diffDayChanges({ dateLabel, names, before, after, noteBefore, noteAfter, reset }) {
+  const lines = [];
+  if (reset) {
+    lines.push(`Reset ${dateLabel} to the pattern`);
+    return lines;
+  }
+  for (const who of ['intel', 'pfizer']) {
+    if (before[who] !== after[who]) {
+      lines.push(`${names[who]} ${dateLabel}: ${shiftLabel(before[who])} → ${shiftLabel(after[who])}`);
+    }
+  }
+  const titleOf = n => (n && (n.title || n.text || n.location)) ? (n.title || n.text || n.location) : null;
+  const tBefore = titleOf(noteBefore), tAfter = titleOf(noteAfter);
+  const sameNote = JSON.stringify(noteBefore || null) === JSON.stringify(noteAfter || null);
+  if (!sameNote) {
+    if (!noteBefore && noteAfter) lines.push(`Added event '${tAfter || 'Note'}' ${dateLabel}`);
+    else if (noteBefore && !noteAfter) lines.push(`Removed event '${tBefore || 'Note'}' ${dateLabel}`);
+    else lines.push(`Edited event '${tAfter || tBefore || 'Note'}' ${dateLabel}`);
+  }
+  return lines;
+}
+
+export function capActivity(activity, cap = ACTIVITY_CAP) {
+  return (Array.isArray(activity) ? activity : []).slice(0, cap);
+}
+
+// Entries from the partner (not me) newer than `seenAt` (ISO string or null).
+export function unreadPartnerEntries(activity, myId, seenAt) {
+  const seenMs = seenAt ? Date.parse(seenAt) : 0;
+  return (activity || []).filter(e => e.byId !== myId && Date.parse(e.at) > seenMs);
+}
+export function lastEditForDay(activity, dk) {
+  return (activity || []).find(e => e.dateKey === dk) || null;
+}
+
+// ---------- Both-off finder ----------
+export function upcomingBothOff(shiftsFn, from, count = 8, horizonDays = 370) {
+  const out = [];
+  for (let i = 0; i < horizonDays && out.length < count; i++) {
+    const d = addDays(from, i);
+    if (bothOffEffective(shiftsFn(d))) out.push(d);
+  }
+  return out;
+}
+export function countdownLabel(from, target) {
+  const n = diffDays(from, target);
+  return n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
+}
+// Longest run of consecutive both-working days starting within the next
+// `windowDays`; warn when it reaches `threshold`.
+export function bothWorkingStretch(shiftsFn, from, windowDays = 14, threshold = 5) {
+  let best = null, run = 0, runStart = null;
+  for (let i = 0; i < windowDays + threshold; i++) {
+    const d = addDays(from, i);
+    if (bothWorkingEffective(shiftsFn(d))) {
+      if (!run) runStart = d;
+      run++;
+      if (!best || run > best.length) best = { start: runStart, end: d, length: run };
+    } else { run = 0; runStart = null; }
+    if (i >= windowDays && run === 0) break;
+  }
+  if (best && best.length >= threshold && diffDays(from, best.start) < windowDays) return best;
+  return null;
+}
+
+// ---------- Leave planner ----------
+export function leaveUsedInYear(overrides, who, year) {
+  return Object.entries(overrides || {})
+    .filter(([k, v]) => k.startsWith(`${year}-`) && v && v[who] === 'leave').length;
+}
+export function leaveBalance(allowance, overrides, who, year) {
+  const used = leaveUsedInYear(overrides, who, year);
+  const total = Number.isFinite(+allowance) ? +allowance : 0;
+  return { allowance: total, used, remaining: total - used };
+}
+
+// Bridge opportunities: windows of M consecutive days that become
+// "both off" if N leave days are taken (N = person-days where someone
+// is rostered working; existing leave/off needs none). N in 1..3,
+// maximise M/N. Windows must be maximal for their leave cost (extending
+// either side would cost more leave or leave the horizon).
+export function bridgeOpportunities(shiftsFn, from, { months = 6, maxLeave = 3, top = 5 } = {}) {
+  const horizon = Math.round(months * 30.44);
+  const cost = []; // leave person-days needed per day
+  const who = [];  // who would need leave that day
+  for (let i = 0; i < horizon; i++) {
+    const s = shiftsFn(addDays(from, i));
+    const need = [];
+    if (isWorkingShift(s.intel)) need.push('intel');
+    if (isWorkingShift(s.pfizer)) need.push('pfizer');
+    cost.push(need.length);
+    who.push(need);
+  }
+  const found = [];
+  for (let start = 0; start < horizon; start++) {
+    let leave = 0;
+    for (let end = start; end < horizon && end - start < 21; end++) {
+      leave += cost[end];
+      if (leave > maxLeave) break;
+      const length = end - start + 1;
+      if (leave >= 1 && length >= 3) {
+        // Maximal: cannot extend right without more leave (or horizon end)
+        const rightCost = end + 1 < horizon ? cost[end + 1] : Infinity;
+        const leftCost = start > 0 ? cost[start - 1] : Infinity;
+        if (rightCost > 0 && leftCost > 0) {
+          const leaveBy = { intel: 0, pfizer: 0 };
+          for (let i = start; i <= end; i++) who[i].forEach(w => leaveBy[w]++);
+          found.push({
+            start: addDays(from, start), end: addDays(from, end),
+            days: length, leaveDays: leave, leaveBy,
+            score: length / leave
+          });
+        }
+      }
+    }
+  }
+  found.sort((a, b) => b.score - a.score || b.days - a.days || a.start - b.start);
+  const picked = [];
+  for (const f of found) {
+    const overlaps = picked.some(p => f.start <= p.end && p.start <= f.end);
+    if (!overlaps) picked.push(f);
+    if (picked.length >= top) break;
+  }
+  return picked.sort((a, b) => a.start - b.start);
+}
+
+// Warnings: negative balance, leave booked on a day already off
+// (wasted), or both on leave the same day when both were already off.
+export function leaveWarnings({ overrides, balances, names, baseShiftsFn }) {
+  const warnings = [];
+  for (const who of ['intel', 'pfizer']) {
+    if (balances[who] && balances[who].remaining < 0) {
+      warnings.push(`${names[who]} leave balance is ${balances[who].remaining} — over the allowance by ${-balances[who].remaining} day(s).`);
+    }
+  }
+  for (const [k, v] of Object.entries(overrides || {})) {
+    if (!v) continue;
+    const base = baseShiftsFn(k);
+    for (const who of ['intel', 'pfizer']) {
+      if (v[who] === 'leave' && base[who] === OFF) {
+        warnings.push(`${names[who]} has leave booked ${k} but was already off — that day may be wasted.`);
+      }
+    }
+  }
+  return warnings;
+}
+export { dayKey };

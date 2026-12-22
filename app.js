@@ -1,4 +1,11 @@
 import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js';
+import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
+  upcomingBothOff, countdownLabel, bothWorkingStretch, leaveBalance, bridgeOpportunities,
+  leaveWarnings, bothOffEffective, bothWorkingEffective } from './features.js';
+// FCM web-push: paste the Web Push (VAPID) public key from Firebase console
+// (Project settings > Cloud Messaging > Web configuration) here to enable
+// token registration. Closed-app push also needs a sender (Cloud Function).
+const FCM_VAPID_KEY = '';
 // Firebase is loaded lazily so the calendar renders instantly and keeps
 // working offline even if the Firebase CDN is unreachable.
 let firebaseAuth, firestore, fb;
@@ -42,10 +49,16 @@ const state = {
   selected: today(),
   // settings kept compatible with the previous Shiftly app; unknown fields
   // from the synced document are preserved, never dropped.
-  settings: { intelName: 'Intel', pfizerName: 'Pfizer', ...readStoredObject('shiftly-settings') },
+  settings: { intelName: 'Intel', pfizerName: 'Pfizer', leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') },
   overrides: readStoredObject('shiftly-overrides'),
-  notes: readStoredObject('shiftly-notes')
+  notes: readStoredObject('shiftly-notes'),
+  activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })()
 };
+let deviceId = localStorage.getItem('shiftly-device-id');
+if (!deviceId) { deviceId = 'device-' + Math.random().toString(36).slice(2, 10); localStorage.setItem('shiftly-device-id', deviceId); }
+const myId = () => currentUserId || deviceId;
+const myLabel = () => (currentUserLabel && currentUserLabel !== 'Anonymous device') ? currentUserLabel : 'You (this device)';
+const names = () => ({ intel: state.settings.intelName, pfizer: state.settings.pfizerName });
 if (!state.settings.intelName || state.settings.intelName === 'Int') state.settings.intelName = 'Intel';
 if (!state.settings.pfizerName || state.settings.pfizerName === 'Pfi') state.settings.pfizerName = 'Pfizer';
 
@@ -63,6 +76,21 @@ function persistLocal() {
   localStorage.setItem('shiftly-settings', JSON.stringify(state.settings));
   localStorage.setItem('shiftly-overrides', JSON.stringify(state.overrides));
   localStorage.setItem('shiftly-notes', JSON.stringify(state.notes));
+  localStorage.setItem('shiftly-activity', JSON.stringify(state.activity));
+}
+function recordActivity(lines, dk) {
+  if (!lines.length) return;
+  const at = new Date().toISOString();
+  const entries = lines.map(text => makeActivityEntry({ at, byId: myId(), byLabel: myLabel(), text, dateKey: dk }));
+  state.activity = capActivity([...entries, ...state.activity]);
+  updateBell();
+}
+function seenAt() { return localStorage.getItem('shiftly-activity-seen-at'); }
+function updateBell() {
+  const n = unreadPartnerEntries(state.activity, myId(), seenAt()).length;
+  const badge = $('#bellBadge');
+  badge.textContent = n > 9 ? '9+' : String(n);
+  badge.classList.toggle('is-hidden', n === 0);
 }
 
 // ---------- Firebase sync (same shared/schedule document as before) ----------
@@ -77,7 +105,7 @@ function saveCloudState() {
   setSyncStatus('Saving', 'saving');
   const updatedAt = new Date().toISOString();
   lastLocalUpdateAt = Date.parse(updatedAt);
-  const payload = { settings: state.settings, overrides: state.overrides, notes: state.notes, syncMeta: { updatedAt, updatedBy: currentUserId || 'unknown', updatedByLabel: currentUserLabel } };
+  const payload = { settings: state.settings, overrides: state.overrides, notes: state.notes, activity: state.activity, syncMeta: { updatedAt, updatedBy: currentUserId || 'unknown', updatedByLabel: currentUserLabel } };
   cloudWriteQueue = cloudWriteQueue.then(() => fb.setDoc(cloudDocument, payload))
     .then(() => setSyncStatus('Synced', 'synced'))
     .catch(error => {
@@ -92,6 +120,15 @@ function applyCloudData(data) {
   if (data.settings && typeof data.settings === 'object') state.settings = { ...state.settings, ...data.settings };
   if (data.overrides && typeof data.overrides === 'object') state.overrides = data.overrides;
   if (data.notes && typeof data.notes === 'object') state.notes = data.notes;
+  if (Array.isArray(data.activity)) {
+    const known = new Set(state.activity.map(e => e.id));
+    const fresh = data.activity.filter(e => e && e.id && !known.has(e.id));
+    const merged = [...state.activity, ...fresh].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    state.activity = capActivity(merged);
+    const partnerFresh = fresh.filter(e => e.byId !== myId());
+    if (partnerFresh.length && known.size) onPartnerActivity(partnerFresh);
+    updateBell();
+  }
   if (data.syncMeta) {
     const at = new Date(data.syncMeta.updatedAt);
     $('#syncStatus').title = `Last updated by ${data.syncMeta.updatedByLabel || 'another device'} at ${at.toLocaleString()}`;
@@ -276,17 +313,25 @@ function renderHero() {
   let bothWorkCount = 0;
   for (let i = 0; i < daysInMonth; i++) {
     const d = addDays(start, i); const s = shiftsFor(d);
-    if (bothOff(s)) bothOffDays.push(d);
-    if (bothWorking(s)) bothWorkCount++;
+    if (bothOffEffective(s)) bothOffDays.push(d);
+    if (bothWorkingEffective(s)) bothWorkCount++;
   }
-  let nextBothOff = null;
-  for (let i = 0; i < 120 && !nextBothOff; i++) { const d = addDays(today(), i); if (bothOff(shiftsFor(d))) nextBothOff = d; }
+  const upcoming = upcomingBothOff(shiftsFor, today(), 8);
+  const nextBothOff = upcoming[0] || null;
+  const stretch = bothWorkingStretch(shiftsFor, today(), 14, 5);
   const statusCls = bothOff(shifts) ? 'both-off' : bothWorking(shifts) ? 'both-work' : '';
   const noteText = [note.title, note.time, note.location, note.text].filter(Boolean).join(' · ');
   const breakdown = summaryExpanded
-    ? `<div class="hero-breakdown">${bothOffDays.map(d =>
-        `<div class="bd-row"><span>${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })}</span><b>Both off</b></div>`).join('')
-        || '<div class="bd-row"><span>No days off together this month</span><b>—</b></div>'}</div>` : '';
+    ? `<div class="hero-breakdown">
+        <p class="bd-head">Upcoming days off together · ${bothWorkCount} both-working this month</p>
+        ${upcoming.map(d => `<div class="bd-row"><span>${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })}</span><b>${countdownLabel(today(), d)}</b></div>`).join('')
+          || '<div class="bd-row"><span>None found in the next year</span><b>—</b></div>'}
+        ${stretch ? `<p class="bd-warn">⚠ Both working ${stretch.length} days in a row, ${fmt(stretch.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(stretch.end, { weekday: 'short', day: 'numeric', month: 'short' })}.</p>` : ''}
+        <div class="bd-actions">
+          <button type="button" id="openPlanner">Leave planner</button>
+          <button type="button" id="openActivity2">Activity</button>
+        </div>
+      </div>` : '';
   $('#hero').innerHTML = `
     <div class="hero-top">
       <div>
@@ -305,10 +350,12 @@ function renderHero() {
     </div>
     ${noteText ? `<p class="hero-note"><strong>NOTE</strong>${esc(noteText)}</p>` : ''}
     <button type="button" class="hero-summary" id="heroSummary" aria-expanded="${summaryExpanded}">
-      <span><b>${bothOffDays.length}</b> off together · ${bothWorkCount} both-working</span>
-      <span>Next both off <b>${nextBothOff ? fmt(nextBothOff, { weekday: 'short', day: 'numeric', month: 'short' }) : '—'}</b> ${summaryExpanded ? '▾' : '▸'}</span>
+      <span><b>${bothOffDays.length}</b> off together</span>
+      <span>Next off together <b>${nextBothOff ? `${fmt(nextBothOff, { weekday: 'short', day: 'numeric', month: 'short' })} · ${countdownLabel(today(), nextBothOff)}` : '—'}</b> ${summaryExpanded ? '▾' : '▸'}</span>
     </button>${breakdown}`;
   $('#heroSummary').onclick = () => { summaryExpanded = !summaryExpanded; render(); };
+  const op = $('#openPlanner'); if (op) op.onclick = openPlanner;
+  const oa = $('#openActivity2'); if (oa) oa.onclick = openActivity;
   document.querySelectorAll('[data-edit-day]').forEach(el => el.onclick = () => openDaySheet(state.selected));
 }
 
@@ -331,6 +378,7 @@ function openDaySheet(date, focusNote = false) {
   $('#sheetTitle').textContent = fmt(date, { weekday: 'long', day: 'numeric', month: 'long' });
   $('#sheetBody').innerHTML = `
     <p class="sheet-status">${statusText(shifts)}${pfizerIsProjection(date) ? ' · Pfizer date is a pattern projection' : ''}</p>
+    ${(() => { const e = lastEditForDay(state.activity, key); return e ? `<p class="sheet-edited">Last edited by ${esc(e.byId === myId() ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>` : ''; })()}
     <div class="sheet-row">
       <div class="sheet-row-head">${badge('I', 'intel', shifts.intel)}<b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}</span></div>
       ${segHtml('intel', sheetDraft.intel)}
@@ -360,6 +408,8 @@ function openDaySheet(date, focusNote = false) {
     });
   });
   $('#sheetSave').onclick = () => {
+    const beforeShifts = shiftsFor(date);
+    const noteBefore = state.notes[key] ? { ...state.notes[key] } : null;
     const next = {};
     if (sheetDraft.intel) next.intel = sheetDraft.intel;
     if (sheetDraft.pfizer) next.pfizer = sheetDraft.pfizer;
@@ -371,12 +421,22 @@ function openDaySheet(date, focusNote = false) {
       if (time) noteData.time = time; else delete noteData.time; // time is optional; omit when empty
       state.notes[key] = noteData;
     } else delete state.notes[key];
+    recordActivity(diffDayChanges({
+      dateLabel: fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }), names: names(),
+      before: beforeShifts, after: shiftsFor(date),
+      noteBefore, noteAfter: state.notes[key] || null
+    }), key);
     saveCloudState();
     closeDaySheet();
     render();
   };
   $('#sheetClear').onclick = () => {
+    const had = state.overrides[key] || state.notes[key];
     delete state.overrides[key]; delete state.notes[key];
+    if (had) recordActivity(diffDayChanges({
+      dateLabel: fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }), names: names(),
+      before: {}, after: {}, reset: true
+    }), key);
     saveCloudState(); closeDaySheet(); render();
   };
   $('#sheetScrim').classList.remove('is-hidden');
@@ -433,20 +493,146 @@ panel.addEventListener('touchend', e => {
   touchStartX = null;
   if (Math.abs(dx) > 56) move(dx < 0 ? 1 : -1);
 }, { passive: true });
-const openPanel = () => { $('#intelNameInput').value = state.settings.intelName; $('#pfizerNameInput').value = state.settings.pfizerName; $('#accountPanel').classList.remove('hidden'); $('#panelClose').focus(); };
+const openPanel = () => { $('#intelNameInput').value = state.settings.intelName; $('#pfizerNameInput').value = state.settings.pfizerName; $('#leaveIntelInput').value = state.settings.leaveAllowanceIntel ?? 25; $('#leavePfizerInput').value = state.settings.leaveAllowancePfizer ?? 25; refreshNotificationUI(); $('#accountPanel').classList.remove('hidden'); $('#panelClose').focus(); };
 const closePanel = () => { $('#accountPanel').classList.add('hidden'); $('#avatarBtn').focus(); };
 $('#avatarBtn').onclick = openPanel;
 $('#panelClose').onclick = closePanel;
 $('#panelShade').onclick = closePanel;
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); closeDaySheet(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); closeDaySheet(); closeSheets2(); } });
 $('#saveNames').onclick = () => {
   state.settings.intelName = $('#intelNameInput').value.trim() || 'Intel';
   state.settings.pfizerName = $('#pfizerNameInput').value.trim() || 'Pfizer';
+  const li = parseInt($('#leaveIntelInput').value, 10), lp = parseInt($('#leavePfizerInput').value, 10);
+  if (Number.isFinite(li) && li >= 0) state.settings.leaveAllowanceIntel = li;
+  if (Number.isFinite(lp) && lp >= 0) state.settings.leaveAllowancePfizer = lp;
   saveCloudState(); render(); closePanel();
 };
 $('#googleSignIn').onclick = signInWithGoogle;
 $('#signOutButton').onclick = signOutUser;
+// ---------- Activity feed ----------
+function openSheet(id) { $('#sheetScrim2').classList.remove('is-hidden'); $(id).classList.remove('is-hidden'); document.body.style.overflow = 'hidden'; }
+function closeSheets2() { $('#sheetScrim2').classList.add('is-hidden'); $('#activitySheet').classList.add('is-hidden'); $('#plannerSheet').classList.add('is-hidden'); document.body.style.overflow = ''; }
+function openActivity() {
+  const seen = seenAt();
+  $('#activityBody').innerHTML = state.activity.length ? state.activity.map(e => {
+    const mine = e.byId === myId();
+    const fresh = !mine && (!seen || Date.parse(e.at) > Date.parse(seen));
+    return `<div class="activity-row ${fresh ? 'is-fresh' : ''}">
+      <span class="activity-avatar">${esc((mine ? 'You' : e.byLabel).trim()[0].toUpperCase())}</span>
+      <div><p>${esc(e.text)}</p><small>${esc(mine ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${fresh ? ' · new' : ''}</small></div>
+    </div>`;
+  }).join('') : '<p class="sheet-status">No changes yet. Edits you and your partner make will show here.</p>';
+  openSheet('#activitySheet');
+  localStorage.setItem('shiftly-activity-seen-at', new Date().toISOString());
+  updateBell();
+}
+$('#bellBtn').onclick = openActivity;
+$('#activityClose').onclick = closeSheets2;
+$('#sheetScrim2').onclick = closeSheets2;
+
+// ---------- Leave planner ----------
+function balances() {
+  const year = today().getUTCFullYear();
+  return {
+    intel: leaveBalance(state.settings.leaveAllowanceIntel, state.overrides, 'intel', year),
+    pfizer: leaveBalance(state.settings.leaveAllowancePfizer, state.overrides, 'pfizer', year)
+  };
+}
+function openPlanner() {
+  const b = balances();
+  const year = today().getUTCFullYear();
+  const bridges = bridgeOpportunities(shiftsFor, today(), { months: 6, maxLeave: 3, top: 5 });
+  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => baseShifts(parseKey(k)) });
+  const balRow = (who, letter) => `<div class="planner-bal">
+      ${badge(letter, who, 'leave')}<div><b>${esc(names()[who])}</b><small>${b[who].used} used of ${b[who].allowance} in ${year}</small></div>
+      <strong class="${b[who].remaining < 0 ? 'negative' : ''}">${b[who].remaining} left</strong></div>`;
+  $('#plannerBody').innerHTML = `
+    ${balRow('intel', 'I')}${balRow('pfizer', 'P')}
+    <p class="bd-head">Best bridge days — next 6 months</p>
+    ${bridges.map(x => `<div class="bridge-row">
+        <div><b>${fmt(x.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(x.end, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+        <small>${x.leaveBy.intel ? `${esc(names().intel)} ${x.leaveBy.intel} leave` : ''}${x.leaveBy.intel && x.leaveBy.pfizer ? ' · ' : ''}${x.leaveBy.pfizer ? `${esc(names().pfizer)} ${x.leaveBy.pfizer} leave` : ''}</small></div>
+        <span class="bridge-score">${x.days} days off<br><small>for ${x.leaveDays} leave</small></span>
+      </div>`).join('') || '<p class="sheet-status">No bridge opportunities found.</p>'}
+    ${warnings.length ? `<p class="bd-head">Warnings</p>${warnings.map(w => `<p class="bd-warn">⚠ ${esc(w)}</p>`).join('')}` : ''}
+    <p class="sheet-status">Allowances are editable in the account panel. Marking Annual leave on a day deducts from that person's balance.</p>`;
+  openSheet('#plannerSheet');
+}
+$('#plannerClose').onclick = closeSheets2;
+$('#openPlannerPanel').onclick = () => { closePanel(); openPlanner(); };
+$('#openActivityPanel').onclick = () => { closePanel(); openActivity(); };
+
+// ---------- Notifications ----------
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.remove('is-hidden');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.add('is-hidden'), 5000);
+}
+async function localNotify(title, body) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.showNotification(title, { body, icon: 'icon.svg', badge: 'icon.svg' });
+    else new Notification(title, { body, icon: 'icon.svg' });
+  } catch (e) { console.warn('Notification failed', e); }
+}
+function onPartnerActivity(entries) {
+  const first = entries[0];
+  toast(`${first.byLabel}: ${first.text}${entries.length > 1 ? ` (+${entries.length - 1} more)` : ''}`);
+  if (document.hidden) localNotify('Shiftly updated', `${first.byLabel}: ${first.text}`);
+}
+function refreshNotificationUI() {
+  const el = $('#notifStatus');
+  if (!('Notification' in window)) { el.textContent = 'Notifications are not supported in this browser.'; return; }
+  el.textContent = Notification.permission === 'granted'
+    ? 'On — partner edits and both-off reminders notify while Shiftly is open or in a background tab.'
+    : Notification.permission === 'denied'
+      ? 'Blocked in browser settings. Allow notifications for this site to turn them on.'
+      : 'Off — enable to get partner-edit and both-off reminders while Shiftly is open.';
+  $('#enableNotifs').classList.toggle('is-hidden', Notification.permission === 'granted');
+  $('#fcmStatus').textContent = FCM_VAPID_KEY
+    ? 'Push registration available.'
+    : 'Closed-app push: pending Firebase console step (VAPID key + sender). See README.';
+}
+$('#enableNotifs').onclick = async () => {
+  if (!('Notification' in window)) return;
+  const perm = await Notification.requestPermission();
+  refreshNotificationUI();
+  if (perm === 'granted') { toast('Notifications on'); registerPushToken(); }
+};
+async function registerPushToken() {
+  if (!FCM_VAPID_KEY || !fb || !firebaseAuth?.currentUser) return;
+  try {
+    const msgMod = await import('https://www.gstatic.com/firebasejs/12.18.0/firebase-messaging.js');
+    const messaging = msgMod.getMessaging();
+    const reg = await navigator.serviceWorker.getRegistration();
+    const token = await msgMod.getToken(messaging, { vapidKey: FCM_VAPID_KEY, serviceWorkerRegistration: reg });
+    if (token) {
+      state.settings.fcmTokens = { ...(state.settings.fcmTokens || {}), [myId()]: token };
+      saveCloudState();
+      $('#fcmStatus').textContent = 'Push token registered for this device.';
+    }
+  } catch (e) { console.warn('FCM token registration failed', e); }
+}
+function dailyReminders() {
+  const key = 'shiftly-reminded-' + dayKey(today());
+  if (localStorage.getItem(key)) return;
+  const tomorrow = addDays(today(), 1);
+  if (bothOffEffective(shiftsFor(tomorrow))) {
+    localNotify('Day off together tomorrow', `${fmt(tomorrow, { weekday: 'long', day: 'numeric', month: 'long' })} — you are both off.`);
+    localStorage.setItem(key, '1');
+  }
+  const b = balances();
+  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => baseShifts(parseKey(k)) });
+  if (warnings.length && 'Notification' in window && Notification.permission === 'granted') localNotify('Leave warning', warnings[0]);
+}
+
 updateAuthStatus(null);
+updateBell();
+refreshNotificationUI();
 render();
+setTimeout(dailyReminders, 3000);
 initializeCloudSync();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
