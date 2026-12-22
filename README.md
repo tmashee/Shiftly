@@ -1,6 +1,6 @@
 # Shiftly
 
-Shiftly is a mobile-friendly shift calendar for Intel C shift and Pfizer Shift D. It uses the Muse Shift Calendar design (Flow/iPlan design language: Apple Music-style dark UI, frosted-glass bottom menu, avatar account panel) with date-specific edits, notes, and Firebase realtime sync.
+Shiftly is a mobile-friendly shift calendar for Intel C shift and Pfizer Shift D. It keeps the previous Shiftly layout — header, selected-day hero card, month panel with Intel/Pfizer badges side by side in each day cell, bottom-sheet day editor — in Flow/iPlan dark polish (frosted-glass bottom menu, avatar account panel), optimised for iOS (no visible scrollbars, safe-area insets, 44px tap targets). Tap a date or the floating + button to add an event, note or shift override. Swipe the calendar to change month.
 
 Shift data: Intel is explicit day-by-day CWW calendar data (28 Dec 2025 – 1 Jan 2028, in `shifts.js`); Pfizer is the confirmed repeating 28-day pattern anchored 1 Jan 2027 — dates outside the photographed Jan–Jun 2027 roster card are pattern-based projections, not confirmed roster dates. Shift start/end times are not known and are not shown. One colour for day shifts (blue), one for nights (violet), I/P letter badges, faint gold wash on both-working days.
 
