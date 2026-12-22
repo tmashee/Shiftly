@@ -334,3 +334,51 @@ export function syncStatusText({ signedIn, listenerLive, saving, offline, lastSy
   }
   return 'Signed in · Synced';
 }
+
+// The account panel is derived purely from the Firebase Auth user:
+// null/anonymous is signed out; any non-anonymous user is signed in.
+// There is no separate UI flag that can disagree with auth state.
+export function deriveAuthPanelState(user) {
+  const signedIn = !!user && !user.isAnonymous;
+  const identity = signedIn ? (user.displayName || user.email || 'Google account') : 'Not signed in';
+  return {
+    signedIn,
+    anonymous: !!user?.isAnonymous,
+    identityKey: user ? `${user.uid || 'unknown'}:${user.isAnonymous ? 'anonymous' : 'google'}` : 'signed-out',
+    identity,
+    email: signedIn ? (user.email || 'Google account') : 'Sign in to sync changes',
+    initial: signedIn ? (identity.trim()[0] || 'G').toUpperCase() : '',
+    authStatus: signedIn
+      ? `Signed in as ${identity}${user.email && user.email !== identity ? ` (${user.email})` : ''}. Changes sync to the shared calendar.`
+      : 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.'
+  };
+}
+
+// Small auth-state controller used by app.js and unit-tested with mock
+// users/effects. Every auth emission re-renders the panel immediately;
+// listener restart + signed-in work happen once per identity change,
+// so a duplicate emission (popup result + observer) cannot double-start
+// the Firestore listener, and a completed sign-in cannot leave the
+// panel showing signed-out.
+export function createAuthStateController(effects = {}) {
+  let identityKey = null;
+  let currentUser = null;
+  return {
+    handle(user) {
+      const panel = deriveAuthPanelState(user);
+      const changed = panel.identityKey !== identityKey;
+      const previousUser = currentUser;
+      currentUser = user || null;
+      identityKey = panel.identityKey;
+      effects.onPanel?.(panel, currentUser, changed);
+      if (changed) {
+        effects.onListenerStop?.(previousUser, currentUser, panel);
+        if (currentUser) effects.onListenerStart?.(currentUser, panel);
+        if (panel.signedIn) effects.onSignedIn?.(currentUser, panel);
+        if (!currentUser) effects.onSignedOut?.(panel);
+      }
+      return { panel, changed };
+    },
+    current: () => currentUser
+  };
+}

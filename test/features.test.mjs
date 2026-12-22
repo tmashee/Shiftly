@@ -7,7 +7,8 @@ import {
   leaveBalance, leaveUsedInYear, bridgeOpportunities, leaveWarnings,
   bothOffEffective, normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
   normalizeCalendarNames, normalizeEventTime,
-  shouldFallbackToRedirect, authErrorMessage, syncStatusText
+  shouldFallbackToRedirect, authErrorMessage, syncStatusText,
+  deriveAuthPanelState, createAuthStateController
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -234,5 +235,53 @@ assert.equal(syncStatusText({ signedIn: true, listenerLive: true, lastSyncedAt: 
 assert.equal(syncStatusText({ signedIn: true, listenerLive: true, lastSyncedAt: 'junk' }),
   'Signed in · Synced');
 assert.equal(syncStatusText(), 'Not signed in — on-device only');
+
+// --- Auth panel derivation + state transitions (mock users/effects) ---
+assert.deepEqual(deriveAuthPanelState(null), {
+  signedIn: false, anonymous: false, identityKey: 'signed-out',
+  identity: 'Not signed in', email: 'Sign in to sync changes', initial: '',
+  authStatus: 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.'
+});
+const anonUser = { uid: 'anon1', isAnonymous: true };
+assert.equal(deriveAuthPanelState(anonUser).signedIn, false);
+assert.equal(deriveAuthPanelState(anonUser).identityKey, 'anon1:anonymous');
+const googleUser = { uid: 'g1', isAnonymous: false, displayName: 'Test Person', email: 'person@example.com' };
+const googlePanel = deriveAuthPanelState(googleUser);
+assert.equal(googlePanel.signedIn, true);
+assert.equal(googlePanel.identity, 'Test Person');
+assert.equal(googlePanel.email, 'person@example.com');
+assert.equal(googlePanel.initial, 'T');
+assert.match(googlePanel.authStatus, /Signed in as Test Person \(person@example\.com\)/);
+assert.equal(deriveAuthPanelState({ uid: 'g2', isAnonymous: false, email: 'only@example.com' }).identity,
+  'only@example.com');
+
+const events = [];
+const controller = createAuthStateController({
+  onPanel: panel => events.push(`panel:${panel.signedIn ? 'in' : 'out'}`),
+  onListenerStop: () => events.push('listener:stop'),
+  onListenerStart: user => events.push(`listener:start:${user.uid}`),
+  onSignedIn: user => events.push(`signed-in:${user.uid}`),
+  onSignedOut: () => events.push('signed-out')
+});
+// signed out -> anonymous -> Google (popup result) -> duplicate
+// observer emission -> sign out -> anonymous again.
+controller.handle(null);
+controller.handle(anonUser);
+const completed = controller.handle(googleUser);
+assert.equal(completed.panel.signedIn, true); // completed sign-in: panel in, never stuck out
+assert.equal(completed.changed, true);
+const duplicate = controller.handle(googleUser);
+assert.equal(duplicate.changed, false); // no double listener restart
+controller.handle(null);
+controller.handle({ uid: 'anon2', isAnonymous: true });
+assert.deepEqual(events, [
+  'panel:out', 'listener:stop', 'signed-out',
+  'panel:out', 'listener:stop', 'listener:start:anon1',
+  'panel:in', 'listener:stop', 'listener:start:g1', 'signed-in:g1',
+  'panel:in',
+  'panel:out', 'listener:stop', 'signed-out',
+  'panel:out', 'listener:stop', 'listener:start:anon2'
+]);
+assert.equal(controller.current().uid, 'anon2');
 
 console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');

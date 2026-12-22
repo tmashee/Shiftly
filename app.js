@@ -5,7 +5,8 @@ import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, l
   leaveWarnings, bothOffEffective, bothWorkingEffective,
   normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
   normalizeCalendarNames, normalizeEventTime,
-  shouldFallbackToRedirect, authErrorMessage, syncStatusText } from './features.js?v=16';
+  shouldFallbackToRedirect, authErrorMessage, syncStatusText,
+  deriveAuthPanelState, createAuthStateController } from './features.js?v=16';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
@@ -119,13 +120,15 @@ function renderSyncStatus() {
 }
 // Sign-in errors are shown inline in the account panel with the real
 // Firebase error code — never a generic alert.
+let pendingAuthMessage = null;
 function showAuthError(error) {
+  pendingAuthMessage = authErrorMessage(error?.code, location.hostname);
   const el = $('#authStatus');
-  el.textContent = authErrorMessage(error?.code, location.hostname);
+  el.textContent = pendingAuthMessage;
   el.classList.add('is-error');
   console.error('Google sign-in failed.', error);
 }
-function clearAuthError() { $('#authStatus').classList.remove('is-error'); }
+function clearAuthError() { pendingAuthMessage = null; $('#authStatus').classList.remove('is-error'); }
 window.addEventListener('online', renderSyncStatus);
 window.addEventListener('offline', renderSyncStatus);
 function saveCloudState() {
@@ -186,24 +189,71 @@ function listenForCloudState() {
   });
 }
 const PERSON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>';
-function updateAuthStatus(user) {
-  const anonymous = !user || user.isAnonymous;
-  syncState.signedIn = !anonymous;
-  renderSyncStatus();
-  const identity = user?.displayName || user?.email || 'Google account';
-  const initial = (identity.trim()[0] || 'G').toUpperCase();
+// Panel rendering is derived purely from the auth user (see
+// deriveAuthPanelState): no separate signed-in flag can disagree.
+function renderAuthPanel(panel, user) {
+  currentUserId = user?.uid || null;
+  currentUserLabel = panel.signedIn ? panel.identity : 'Anonymous device';
+  syncState.signedIn = panel.signedIn;
+  if (!panel.signedIn) {
+    syncState.listenerLive = false; syncState.saving = false;
+    syncState.lastSyncedAt = null; cloudReady = false;
+  } else {
+    pendingAuthMessage = null;
+  }
   for (const id of ['#headerAvatar', '#panelAvatar']) {
     const el = $(id);
-    el.classList.toggle('is-signed-out', anonymous);
-    el.innerHTML = anonymous ? PERSON_SVG : esc(initial);
+    el.classList.toggle('is-signed-out', !panel.signedIn);
+    el.innerHTML = panel.signedIn ? esc(panel.initial) : PERSON_SVG;
   }
-  $('#panelName').textContent = anonymous ? 'Not signed in' : identity;
-  $('#panelEmail').textContent = anonymous ? 'Sign in to sync changes' : (user.email || 'Google account');
-  clearAuthError();
-  $('#authStatus').textContent = anonymous ? 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.' : `Signed in as ${identity}${user.email && user.email !== identity ? ` (${user.email})` : ''}. Changes sync to the shared calendar.`;
-  $('#googleSignIn').classList.toggle('is-hidden', !anonymous);
-  $('#signOutButton').classList.toggle('is-hidden', anonymous);
+  $('#panelName').textContent = panel.identity;
+  $('#panelEmail').textContent = panel.email;
+  const status = $('#authStatus');
+  status.textContent = (!panel.signedIn && pendingAuthMessage) ? pendingAuthMessage : panel.authStatus;
+  status.classList.toggle('is-error', !panel.signedIn && !!pendingAuthMessage);
+  $('#googleSignIn').classList.toggle('is-hidden', panel.signedIn);
+  $('#signOutButton').classList.toggle('is-hidden', !panel.signedIn);
+  renderSyncStatus();
 }
+function updateAuthStatus(user) { renderAuthPanel(deriveAuthPanelState(user), user || null); }
+
+// Auth-state controller: onAuthStateChanged drives everything. The
+// Firestore listener restarts once per identity change (anonymous ->
+// Google -> signed out -> anonymous), and sign-in results are fed
+// through the same controller, so a completed sign-in immediately
+// replaces any signed-out panel state.
+let authBootstrapReady = false;
+let anonymousBootstrapInFlight = false;
+let stopAuthStateListener;
+async function bootstrapAnonymous() {
+  if (!authBootstrapReady || !fb || !firebaseAuth || firebaseAuth.currentUser || anonymousBootstrapInFlight) return;
+  anonymousBootstrapInFlight = true;
+  try {
+    await fb.signInAnonymously(firebaseAuth);
+  } catch (error) {
+    pendingAuthMessage = 'Cloud sync unavailable — anonymous sign-in is not enabled in Firebase Auth > Sign-in method. Changes stay on this device.';
+    renderAuthPanel(deriveAuthPanelState(firebaseAuth.currentUser), firebaseAuth.currentUser);
+    console.error('Anonymous sign-in failed.', error);
+  } finally {
+    anonymousBootstrapInFlight = false;
+  }
+}
+const authController = createAuthStateController({
+  onPanel: renderAuthPanel,
+  onListenerStop: () => {
+    if (stopCloudListener) stopCloudListener();
+    stopCloudListener = null;
+    cloudReady = false;
+    syncState.listenerLive = false;
+  },
+  onListenerStart: () => {
+    cloudDocument = fb.doc(firestore, 'shared', 'schedule');
+    cloudReady = true;
+    listenForCloudState();
+  },
+  onSignedIn: () => saveCloudState(),
+  onSignedOut: () => { bootstrapAnonymous(); }
+});
 
 async function initializeCloudSync() {
   try {
@@ -217,33 +267,25 @@ async function initializeCloudSync() {
     firebaseAuth = authMod.getAuth(firebaseApp);
     firestore = fsMod.getFirestore(firebaseApp);
     await fb.setPersistence(firebaseAuth, fb.browserLocalPersistence);
-    // Complete a redirect sign-in if we are returning from Google
-    // (the iOS fallback when popups are blocked/unsupported).
+    // Observer first: every auth change updates the panel immediately
+    // and restarts the listener for the new identity.
+    stopAuthStateListener = fb.onAuthStateChanged(firebaseAuth,
+      user => authController.handle(user),
+      error => showAuthError(error));
+    // Complete a redirect sign-in if returning from Google (the iOS
+    // fallback when popups are blocked/unsupported). Anonymous
+    // bootstrap waits until this settles so it cannot race it.
     let redirectError = null;
     try {
       const redirectResult = await fb.getRedirectResult(firebaseAuth);
-      if (redirectResult?.user) sessionStorage.removeItem('shiftly-redirect-retry');
+      if (redirectResult?.user) authController.handle(redirectResult.user);
     } catch (error) {
-      // The Google account already exists as its own user (the
-      // anonymous link failed): retry once as a plain redirect
-      // sign-in, guarded so it can never loop.
-      if ((error.code === 'auth/credential-already-in-use' || error.code === 'auth/provider-already-linked')
-        && !sessionStorage.getItem('shiftly-redirect-retry')) {
-        sessionStorage.setItem('shiftly-redirect-retry', '1');
-        await fb.signInWithRedirect(firebaseAuth, new fb.GoogleAuthProvider());
-        return; // page is navigating to Google
-      }
       redirectError = error;
     }
-    await firebaseAuth.authStateReady();
-    const credential = firebaseAuth.currentUser ? { user: firebaseAuth.currentUser } : await fb.signInAnonymously(firebaseAuth);
-    currentUserId = credential.user.uid;
-    currentUserLabel = credential.user.displayName || credential.user.email || 'Anonymous device';
-    updateAuthStatus(credential.user);
+    authBootstrapReady = true;
     if (redirectError) showAuthError(redirectError);
-    cloudDocument = fb.doc(firestore, 'shared', 'schedule');
-    listenForCloudState();
-    if (!credential.user.isAnonymous) saveCloudState();
+    if (firebaseAuth.currentUser) authController.handle(firebaseAuth.currentUser);
+    else await bootstrapAnonymous();
   } catch (error) {
     syncState.offline = true; renderSyncStatus();
     $('#authStatus').textContent = 'Cloud sync unavailable — working offline on this device.';
@@ -260,49 +302,24 @@ async function signInWithGoogle() {
   clearAuthError();
   button.disabled = true;
   button.textContent = 'Opening Google…';
-  const provider = () => new fb.GoogleAuthProvider();
-  const finish = user => {
-    currentUserId = user.uid;
-    currentUserLabel = user.displayName || user.email || 'Google account';
-    updateAuthStatus(user);
-    if (!cloudDocument) cloudDocument = fb.doc(firestore, 'shared', 'schedule');
-    cloudReady = true;
-    listenForCloudState();
-    saveCloudState();
-  };
-  // Redirect fallback for iOS popup failures. Link the anonymous
-  // account when there is one; plain sign-in otherwise (or when the
-  // Google account already exists as its own user).
-  const redirect = async plain => {
-    $('#authStatus').textContent = 'Redirecting to Google to finish sign-in…';
-    const user = firebaseAuth.currentUser;
-    if (!plain && user?.isAnonymous) await fb.linkWithRedirect(user, provider());
-    else await fb.signInWithRedirect(firebaseAuth, provider());
-  };
   try {
-    const user = firebaseAuth.currentUser;
-    const result = user?.isAnonymous
-      ? await fb.linkWithPopup(user, provider())
-      : await fb.signInWithPopup(firebaseAuth, provider());
-    finish(result.user);
+    // Direct sign-in only. Anonymous-account linking was removed: it
+    // produced a second Google popup (link -> credential-already-in-use
+    // -> sign-in again) that could hang. The anonymous session is
+    // simply replaced by the Google session.
+    const result = await fb.signInWithPopup(firebaseAuth, new fb.GoogleAuthProvider());
+    authController.handle(result.user);
   } catch (error) {
-    try {
-      if (error.code === 'auth/credential-already-in-use' || error.code === 'auth/provider-already-linked') {
-        // Google account already exists: sign in to it directly.
-        try {
-          const result = await fb.signInWithPopup(firebaseAuth, provider());
-          finish(result.user);
-        } catch (retryError) {
-          if (shouldFallbackToRedirect(retryError.code)) await redirect(true);
-          else throw retryError;
-        }
-      } else if (shouldFallbackToRedirect(error.code)) {
-        await redirect(false);
-      } else {
-        throw error;
+    if (shouldFallbackToRedirect(error.code)) {
+      try {
+        $('#authStatus').textContent = 'Redirecting to Google to finish sign-in…';
+        await fb.signInWithRedirect(firebaseAuth, new fb.GoogleAuthProvider());
+        return; // page is navigating to Google
+      } catch (redirectError) {
+        showAuthError(redirectError);
       }
-    } catch (finalError) {
-      showAuthError(finalError);
+    } else {
+      showAuthError(error);
     }
   } finally {
     button.disabled = false;
@@ -311,15 +328,10 @@ async function signInWithGoogle() {
 }
 
 async function signOutUser() {
+  clearAuthError();
+  // onAuthStateChanged handles the rest: panel -> signed out,
+  // listener stops, anonymous session bootstraps for reads.
   await fb.signOut(firebaseAuth);
-  currentUserId = null; currentUserLabel = 'Anonymous device'; cloudReady = false;
-  if (stopCloudListener) stopCloudListener();
-  updateAuthStatus({ isAnonymous: true });
-  syncState.listenerLive = false; syncState.lastSyncedAt = null; renderSyncStatus();
-  const credential = await fb.signInAnonymously(firebaseAuth);
-  currentUserId = credential.user.uid;
-  cloudDocument = fb.doc(firestore, 'shared', 'schedule');
-  listenForCloudState();
 }
 
 // ---------- Rendering (v2: previous Shiftly layout, iOS-first) ----------
