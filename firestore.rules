@@ -1,11 +1,36 @@
 rules_version = '2';
 
+// Shiftly — only the two people who share this calendar may read or
+// write it. Everyone else (including anonymous sign-ins and any other
+// Google account) is denied, and every other document is denied.
+//
+// IMPORTANT — confirm both addresses before publishing:
+//   thabomashee@gmail.com  (Thabo)
+//   buhledube06@gmail.com  (partner — ASSUMED from the calendar-share
+//                           address; confirm this is the Google
+//                           account she signs in with, and replace it
+//                           here if not)
+// Note: with these rules the app can no longer read anonymously, so
+// each person must sign in with Google once to see synced changes.
+// Signed out, the app still works from on-device data.
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isCalendarOwner() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email in [
+          'thabomashee@gmail.com',
+          'buhledube06@gmail.com'
+        ];
+    }
+
     match /shared/schedule {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
-        && request.auth.token.firebase.sign_in_provider == 'google.com';
+      allow read, write: if isCalendarOwner();
+    }
+
+    // Deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

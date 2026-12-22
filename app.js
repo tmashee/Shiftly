@@ -1,8 +1,9 @@
-import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js';
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=12';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
   leaveBalance, bridgeOpportunities,
-  leaveWarnings, bothOffEffective, bothWorkingEffective } from './features.js';
+  leaveWarnings, bothOffEffective, bothWorkingEffective,
+  normalizeHiddenPeople, togglePerson, isPersonHidden, normalizeEventTime } from './features.js?v=12';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
@@ -53,7 +54,10 @@ const state = {
   settings: { intelName: 'Intel', pfizerName: 'Pfizer', leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') },
   overrides: readStoredObject('shiftly-overrides'),
   notes: readStoredObject('shiftly-notes'),
-  activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })()
+  activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })(),
+  // Who is shown on the calendar (hero-tile toggle). Personal view
+  // preference: localStorage only, never written to the shared doc.
+  hiddenPeople: normalizeHiddenPeople(readStoredObject('shiftly-hidden-people'))
 };
 let deviceId = localStorage.getItem('shiftly-device-id');
 if (!deviceId) { deviceId = 'device-' + Math.random().toString(36).slice(2, 10); localStorage.setItem('shiftly-device-id', deviceId); }
@@ -167,7 +171,7 @@ function updateAuthStatus(user) {
   }
   $('#panelName').textContent = anonymous ? 'Not signed in' : identity;
   $('#panelEmail').textContent = anonymous ? 'Sign in to sync changes' : (user.email || 'Google account');
-  $('#authStatus').textContent = anonymous ? 'Viewing the shared calendar anonymously. Sign in with Google to save changes.' : `Signed in as ${identity}. Changes sync to the shared calendar.`;
+  $('#authStatus').textContent = anonymous ? 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.' : `Signed in as ${identity}. Changes sync to the shared calendar.`;
   $('#googleSignIn').classList.toggle('is-hidden', !anonymous);
   $('#signOutButton').classList.toggle('is-hidden', anonymous);
 }
@@ -239,7 +243,10 @@ async function signOutUser() {
 }
 
 // ---------- Rendering (v2: previous Shiftly layout, iOS-first) ----------
-function badge(letter, who, shift) { return `<i class="badge ${who} ${shift}" title="${label(shift)}">${letter}</i>`; }
+function badge(letter, who, shift) {
+  const hidden = isPersonHidden(state.hiddenPeople, who);
+  return `<i class="badge ${who} ${shift}${hidden ? ' person-hidden' : ''}" title="${label(shift)}${hidden ? ' (hidden)' : ''}">${letter}</i>`;
+}
 // Intel and Pfizer always side by side in one row, never stacked.
 function badges(shifts) { return `<span class="badges">${badge('I', 'intel', shifts.intel)}${badge('P', 'pfizer', shifts.pfizer)}</span>`; }
 function monthStart(date) { return utcDate(date.getUTCFullYear(), date.getUTCMonth() + 1, 1); }
@@ -275,7 +282,7 @@ function dayRowHtml(date, whenHtml) {
     : bothOff(shifts) ? '<span class="tag off-tag">Both off</span>' : '';
   return `<button type="button" class="day-row ${bothWorking(shifts) ? 'both' : ''} ${key === dayKey(today()) ? 'today' : ''} ${key === dayKey(state.selected) ? 'selected' : ''}" data-date="${key}">
     <span class="when">${whenHtml}</span>${badges(shifts)}
-    <span class="what">${label(shifts.intel)} / ${label(shifts.pfizer)}</span>
+    <span class="what"><span class="${isPersonHidden(state.hiddenPeople, 'intel') ? 'person-hidden' : ''}">${label(shifts.intel)}</span> / <span class="${isPersonHidden(state.hiddenPeople, 'pfizer') ? 'person-hidden' : ''}">${label(shifts.pfizer)}</span></span>
     ${state.notes[key] ? '<span class="note-dot"></span>' : ''}${tag}</button>`;
 }
 function renderWeek() {
@@ -331,12 +338,13 @@ function renderHero() {
       <span class="hero-status ${statusCls}">${statusText(shifts)}</span>
     </div>
     <div class="hero-shifts">
-      <button type="button" class="hero-shift ${shifts.intel}" data-edit-day aria-label="Edit ${esc(state.settings.intelName)}">
-        ${badge('I', 'intel', shifts.intel)}<span><b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}${override.intel ? ' · edited' : ''}</span></span>
-      </button>
-      <button type="button" class="hero-shift ${shifts.pfizer}" data-edit-day aria-label="Edit ${esc(state.settings.pfizerName)}">
-        ${badge('P', 'pfizer', shifts.pfizer)}<span><b>${esc(state.settings.pfizerName)}</b><span>${label(shifts.pfizer)}${override.pfizer ? ' · edited' : ''}</span></span>
-      </button>
+      ${[['intel', 'I'], ['pfizer', 'P']].map(([who, letter]) => {
+        const hidden = isPersonHidden(state.hiddenPeople, who);
+        return `<button type="button" class="hero-shift ${shifts[who]}${hidden ? ' is-person-hidden' : ''}" data-toggle-person="${who}"
+        aria-pressed="${!hidden}" aria-label="${hidden ? 'Show' : 'Hide'} ${esc(state.settings[who + 'Name'])} shifts on the calendar">
+        ${badge(letter, who, shifts[who])}<span><b>${esc(state.settings[who + 'Name'])}</b><span>${hidden ? 'Hidden — tap to show' : `${label(shifts[who])}${override[who] ? ' · edited' : ''}`}</span></span>
+      </button>`;
+      }).join('')}
     </div>
     ${noteText ? `<p class="hero-note"><strong>NOTE</strong>${esc(noteText)}</p>` : ''}
     <button type="button" class="hero-summary" id="heroSummary" aria-haspopup="dialog" aria-label="Upcoming clash days and days off together">
@@ -344,7 +352,12 @@ function renderHero() {
       <span>${clashWhen} ▸</span>
     </button>`;
   $('#heroSummary').onclick = openUpcoming;
-  document.querySelectorAll('[data-edit-day]').forEach(el => el.onclick = () => openDaySheet(state.selected));
+  // Tapping Intel/Pfizer shows/hides that person; tapping a date edits.
+  document.querySelectorAll('[data-toggle-person]').forEach(el => el.onclick = () => {
+    state.hiddenPeople = togglePerson(state.hiddenPeople, el.dataset.togglePerson);
+    localStorage.setItem('shiftly-hidden-people', JSON.stringify(state.hiddenPeople));
+    render();
+  });
 }
 
 // ---------- Upcoming overlay: clashes first, both-off secondary ----------
@@ -424,8 +437,8 @@ function openDaySheet(date, focusNote = false) {
     <div class="note-fields">
       <label>Event / note title<input id="noteTitle" type="text" placeholder="e.g. Appointment, annual leave" value="${esc(note.title || '')}"></label>
       <div class="cols">
-        <label>Time (optional)<input id="noteTime" type="time" value="${esc(note.time || '')}"></label>
-        <label>Location<input id="noteLocation" type="text" placeholder="Optional" value="${esc(note.location || '')}"></label>
+        <label><span class="field-label">Time</span><input id="noteTime" type="text" inputmode="numeric" autocomplete="off" placeholder="Time (optional)" aria-label="Time (optional), e.g. 14:30" value="${esc(note.time || '')}"></label>
+        <label><span class="field-label">Location</span><input id="noteLocation" type="text" placeholder="Location (optional)" aria-label="Location (optional)" value="${esc(note.location || '')}"></label>
       </div>
       <label>Details<textarea id="noteText" rows="2" placeholder="Optional details">${esc(note.text || '')}</textarea></label>
     </div>
@@ -448,7 +461,7 @@ function openDaySheet(date, focusNote = false) {
     if (sheetDraft.intel) next.intel = sheetDraft.intel;
     if (sheetDraft.pfizer) next.pfizer = sheetDraft.pfizer;
     if (Object.keys(next).length) state.overrides[key] = next; else delete state.overrides[key];
-    const title = $('#noteTitle').value.trim(), time = $('#noteTime').value,
+    const title = $('#noteTitle').value.trim(), time = normalizeEventTime($('#noteTime').value),
       location = $('#noteLocation').value.trim(), text = $('#noteText').value.trim();
     if (title || time || location || text) {
       const noteData = { ...(state.notes[key] || {}), title, location, text };
@@ -486,6 +499,8 @@ function closeDaySheet() {
 }
 
 function render() {
+  $('#legendIntel').classList.toggle('person-hidden', isPersonHidden(state.hiddenPeople, 'intel'));
+  $('#legendPfizer').classList.toggle('person-hidden', isPersonHidden(state.hiddenPeople, 'pfizer'));
   document.querySelectorAll('nav[aria-label="Main"] .nav').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
   const start = monthStart(state.cursor);
   $('#monthHeading').textContent = state.view === 'week'
@@ -679,4 +694,18 @@ refreshNotificationUI();
 render();
 setTimeout(dailyReminders, 3000);
 initializeCloudSync();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // If an old worker was controlling this page and the new one takes
+  // over (skipWaiting + clients.claim), reload once so the fresh HTML
+  // and versioned assets replace any stale cached shell.
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !sessionStorage.getItem('shiftly-sw-reloaded')) {
+      sessionStorage.setItem('shiftly-sw-reloaded', '1');
+      location.reload();
+    }
+  });
+  navigator.serviceWorker.register('sw.js')
+    .then(reg => reg.update())
+    .catch(() => {});
+}

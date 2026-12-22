@@ -224,3 +224,40 @@ export function leaveWarnings({ overrides, balances, names, baseShiftsFn }) {
   return warnings;
 }
 export { dayKey };
+
+// ---------- Person visibility toggle (hero tiles) ----------
+// Tapping the Intel/Pfizer hero tile shows/hides that person's shifts
+// across the calendar and views. Personal view preference only — never
+// synced. Both people may be hidden at once.
+export const PEOPLE = ['intel', 'pfizer'];
+export function normalizeHiddenPeople(value) {
+  const out = { intel: false, pfizer: false };
+  if (value && typeof value === 'object') {
+    for (const who of PEOPLE) out[who] = value[who] === true;
+  }
+  return out;
+}
+export function togglePerson(hidden, who) {
+  const next = normalizeHiddenPeople(hidden);
+  if (PEOPLE.includes(who)) next[who] = !next[who];
+  return next;
+}
+export const isPersonHidden = (hidden, who) => normalizeHiddenPeople(hidden)[who] === true;
+
+// Event time is optional and entered as free text (placeholder inside
+// the field). Normalise recognisable times to 24h "HH:MM"; keep other
+// text as typed; empty stays empty.
+export function normalizeEventTime(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  const m = text.match(/^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?$/i);
+  if (!m) return text;
+  let hour = Number(m[1]);
+  const minute = m[2] ? Number(m[2]) : 0;
+  const suffix = m[3] ? m[3].toLowerCase() : '';
+  if (minute > 59) return text;
+  if (suffix === 'pm' && hour < 12) hour += 12;
+  if (suffix === 'am' && hour === 12) hour = 0;
+  if (hour > 23) return text;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}

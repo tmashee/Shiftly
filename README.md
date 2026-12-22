@@ -15,7 +15,7 @@ It is a static web app: there is no build step or application server. The calend
 - Add annual leave, hospital appointments, overtime, or free-form notes to a date.
 - Navigate by month, jump to today, or swipe across the calendar on touch devices.
 - Install the app as a standalone progressive web app on supported browsers.
-- View shared data anonymously and sign in with Google to save changes.
+- Sign in with Google to sync (rules restrict the shared calendar to the two allowlisted accounts). Tap the Intel/Pfizer hero tile to show/hide that person's shifts.
 - Activity feed (bell icon): every edit records who changed what and when, stored in the shared document (latest 100); unread partner changes are badged and highlighted. Day sheet shows "Last edited by".
 - Both-off finder: next day off together with countdown, upcoming list, and a warning for long both-working stretches.
 - Leave planner: per-person annual leave allowance/balance (editable in the account panel; marking Annual leave deducts), best bridge-day opportunities for the next 6 months, and clash/wasted-leave warnings.
@@ -55,9 +55,8 @@ The document contains schedule settings (including leave allowances and any FCM 
 
 ### Access model
 
-- Anonymous authentication is used to read the shared calendar and establish a device identity.
-- Google authentication is required to write schedule changes to Firestore.
-- The rules in `firestore.rules` allow authenticated reads and restrict writes to the Google provider.
+- Only the two Google accounts allowlisted in `firestore.rules` can read or write `shared/schedule`; everyone else (including anonymous sign-ins) is denied, as is every other document.
+- Signed out, the app works from on-device data; each person signs in with Google once to sync.
 
 The Firebase web configuration is necessarily visible to browsers. Protect the project with Firebase Authentication and Firestore Security Rules; do not put server credentials or service-account keys in this repository.
 
@@ -74,10 +73,10 @@ Deploy the repository contents as static files. GitHub Pages is supported, and t
 After deployment:
 
 1. Add the deployed hostname to Firebase Authentication's authorized domains.
-2. Open the deployed URL and verify that anonymous sign-in, Google sign-in, Firestore sync, and calendar exports work.
-3. Keep `firestore.rules` deployed whenever the rules change.
+2. Open the deployed URL and verify that Google sign-in and Firestore sync work for both allowlisted accounts.
+3. Publish `firestore.rules` whenever the rules change (below).
 
-The service worker caches the app shell for repeat visits. Update the cache name in [`sw.js`](sw.js) when a release needs to invalidate an older cached asset set.
+The service worker is network-first for HTML and cache-first only for versioned assets (`?v=N` in `index.html`/`app.js` imports); bump the version and the cache name in [`sw.js`](sw.js) together on each release so clients never mix a new shell with stale assets.
 
 ## Tests
 
@@ -88,9 +87,16 @@ node test/features.test.mjs
 
 Checks the pattern logic against known dates (Intel nights 21–23 Dec 2026, Pfizer days 23–24 Dec 2026, both off 25–26 Dec 2026, 86 both-off days in 2027).
 
-## Security note
+## Security note — publish the tightened rules
 
-The current rules let any authenticated user (including anonymous) read `shared/schedule`, and any Google account write it. To restrict writes to specific people, tighten `firestore.rules` to an email allowlist, e.g. `request.auth.token.email in ['you@example.com', 'partner@example.com']`, and publish the updated rules.
+`firestore.rules` now restricts `shared/schedule` to an email allowlist (Thabo's and his partner's Google accounts) and denies everything else. **Before publishing, confirm both addresses in the rules file** — the partner address is assumed from the calendar-share email and must match the Google account she signs in with.
+
+Publishing needs the Firebase project owner's account (it cannot be done from this repo alone). Either:
+
+- Firebase console > Firestore Database > Rules: paste the contents of `firestore.rules` and click **Publish**, or
+- with the Firebase CLI logged in as the project owner: `firebase deploy --only firestore:rules` (uses `firebase.json`).
+
+Until the new rules are published, the old rules remain live: any authenticated user can read the shared calendar and any Google account can write it. After publishing, anonymous reads stop working — both people sign in with Google once, and signed-out devices keep working from on-device data.
 
 ## Notifications
 

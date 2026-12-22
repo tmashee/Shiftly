@@ -5,7 +5,7 @@ import {
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, clashKind, isHardClash,
   countdownLabel, bothWorkingStretch,
   leaveBalance, leaveUsedInYear, bridgeOpportunities, leaveWarnings,
-  bothOffEffective
+  bothOffEffective, normalizeHiddenPeople, togglePerson, isPersonHidden, normalizeEventTime
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -148,5 +148,33 @@ const warnings = leaveWarnings({
 assert.equal(warnings.length, 2);
 assert.ok(warnings[0].includes('over the allowance'));
 assert.ok(warnings[1].includes('already off'));
+
+// --- Person visibility toggle (hero tiles) ---
+assert.deepEqual(normalizeHiddenPeople(null), { intel: false, pfizer: false });
+assert.deepEqual(normalizeHiddenPeople({ intel: true, pfizer: 'yes', other: true }), { intel: true, pfizer: false });
+let hidden = togglePerson(null, 'intel');
+assert.deepEqual(hidden, { intel: true, pfizer: false });
+hidden = togglePerson(hidden, 'pfizer'); // both may be hidden
+assert.deepEqual(hidden, { intel: true, pfizer: true });
+hidden = togglePerson(hidden, 'intel'); // tap again re-shows
+assert.deepEqual(hidden, { intel: false, pfizer: true });
+assert.equal(isPersonHidden(hidden, 'pfizer'), true);
+assert.equal(isPersonHidden(hidden, 'intel'), false);
+assert.deepEqual(togglePerson(hidden, 'nobody'), hidden); // unknown person: no-op
+const beforeToggle = { intel: false, pfizer: false };
+togglePerson(beforeToggle, 'intel');
+assert.deepEqual(beforeToggle, { intel: false, pfizer: false }); // pure, no mutation
+
+// --- Optional event time (free text in the field) ---
+assert.equal(normalizeEventTime(''), '');
+assert.equal(normalizeEventTime('  '), '');
+assert.equal(normalizeEventTime('14:30'), '14:30');
+assert.equal(normalizeEventTime('9:05'), '09:05');
+assert.equal(normalizeEventTime('2:30pm'), '14:30');
+assert.equal(normalizeEventTime('12:15am'), '00:15');
+assert.equal(normalizeEventTime('12:15pm'), '12:15');
+assert.equal(normalizeEventTime('18.45'), '18:45');
+assert.equal(normalizeEventTime('25:00'), '25:00'); // unrecognisable: kept as typed
+assert.equal(normalizeEventTime('after lunch'), 'after lunch');
 
 console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');
