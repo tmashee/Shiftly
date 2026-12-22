@@ -13,7 +13,8 @@ import {
   genericShiftFor, isValidPatternInput, modeForAuth, shouldWriteCloud,
   blocksToNotation, blocksToCycle, parseNotation, isValidNotation,
   patternLength, GENERIC_TEMPLATE_BLOCKS,
-  buildExport, validateImport, importTarget
+  buildExport, validateImport, importTarget,
+  badgeState, isEditedDay
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -35,7 +36,11 @@ assert.deepEqual(
 assert.deepEqual(
   diffDayChanges({ dateLabel: 'Fri 25 Dec', names, before: {}, after: {}, reset: true }),
   ['Reset Fri 25 Dec to the pattern']);
-assert.equal(capActivity(Array.from({ length: 150 }, (_, i) => ({ id: i }))).length, 100);
+// Activity feed keeps only the latest 10 entries.
+assert.equal(capActivity(Array.from({ length: 150 }, (_, i) => ({ id: i }))).length, 10);
+assert.deepEqual(capActivity(Array.from({ length: 15 }, (_, i) => ({ id: i }))).map(e => e.id),
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // newest first, oldest trimmed
+assert.equal(capActivity([{ id: 1 }]).length, 1);
 
 const feed = [
   { id: '1', at: '2026-12-22T10:00:00Z', byId: 'partner', byLabel: 'Partner', text: 'a', dateKey: '2026-12-25' },
@@ -377,3 +382,21 @@ assert.equal(normalizeGenericProfile({ settings: { intelName: 'Intel' } }).setti
 assert.equal(normalizeGenericProfile({}).settings.pfizerName, 'Shift 2');
 
 console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');
+
+// --- Badge-state mapping (calendar icons by status) ---
+assert.deepEqual(badgeState('day'), { visible: true, tone: 'day' });
+assert.deepEqual(badgeState('night'), { visible: true, tone: 'night' });
+assert.deepEqual(badgeState('overtime'), { visible: true, tone: 'overtime' });
+assert.deepEqual(badgeState('hospital'), { visible: true, tone: 'hospital' });
+assert.deepEqual(badgeState('leave'), { visible: true, tone: 'leave' });
+assert.equal(badgeState('off').visible, false); // off = no icon
+assert.equal(badgeState('unknown').visible, false);
+assert.equal(badgeState(undefined).visible, false);
+
+// --- Edited-day dot ---
+assert.equal(isEditedDay({ intel: 'leave' }, null), true);
+assert.equal(isEditedDay({ pfizer: 'overtime' }, null), true);
+assert.equal(isEditedDay({}, { title: 'Dentist' }), true);
+assert.equal(isEditedDay({}, null), false);
+assert.equal(isEditedDay(null, null), false);
+assert.equal(isEditedDay({ intel: '' }, undefined), false);

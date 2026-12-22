@@ -1,4 +1,4 @@
-import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=17';
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=18';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
   leaveBalance, bridgeOpportunities,
@@ -10,7 +10,8 @@ import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, l
   GENERIC_PROFILE_KEY, normalizeGenericProfile, normalizeGenericSettings,
   genericBaseShifts, genericShiftFor, isValidPatternInput, modeForAuth, shouldWriteCloud,
   blocksToNotation, parseNotation, patternLength,
-  buildExport, validateImport, importTarget } from './features.js?v=17';
+  buildExport, validateImport, importTarget,
+  badgeState, isEditedDay } from './features.js?v=18';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
@@ -69,7 +70,7 @@ function loadRealBucket() {
     settings: normalizeCalendarNames({ leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') }),
     overrides: readStoredObject('shiftly-overrides'),
     notes: readStoredObject('shiftly-notes'),
-    activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })()
+    activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return capActivity(Array.isArray(a) ? a : []); } catch (e) { return []; } })()
   };
 }
 function loadGenericBucket() {
@@ -382,12 +383,17 @@ async function signOutUser() {
 }
 
 // ---------- Rendering (v2: previous Shiftly layout, iOS-first) ----------
-function badge(letter, who, shift) {
+function badge(letter, who, shift, { calendar = false } = {}) {
   const hidden = isPersonHidden(state.hiddenPeople, who);
+  // On the calendar an off day shows no icon at all — an invisible
+  // spacer keeps the other person's badge in its usual slot.
+  if (calendar && !badgeState(shift).visible) return '<i class="badge-spacer" aria-hidden="true"></i>';
   return `<i class="badge ${who} ${shift}${hidden ? ' person-hidden' : ''}" title="${label(shift)}${hidden ? ' (hidden)' : ''}">${letter}</i>`;
 }
-// Intel and Pfizer always side by side in one row, never stacked.
-function badges(shifts) { const l = badgeLetters(); return `<span class="badges">${badge(l.intel, 'intel', shifts.intel)}${badge(l.pfizer, 'pfizer', shifts.pfizer)}</span>`; }
+// The two people always side by side in one row, never stacked.
+function badges(shifts) { const l = badgeLetters(); return `<span class="badges">${badge(l.intel, 'intel', shifts.intel, { calendar: true })}${badge(l.pfizer, 'pfizer', shifts.pfizer, { calendar: true })}</span>`; }
+const editedDot = key => isEditedDay(state.overrides[key], state.notes[key])
+  ? '<span class="edited-dot" title="Edited"></span>' : '';
 function monthStart(date) { return utcDate(date.getUTCFullYear(), date.getUTCMonth() + 1, 1); }
 function weekStart(date) { return addDays(date, -((date.getUTCDay() + 6) % 7)); }
 function statusText(shifts) {
@@ -400,8 +406,8 @@ function cellHtml(date, otherMonth) {
   const classes = ['cell', otherMonth ? 'other' : '', showBothWorkingWash(shifts, state.hiddenPeople) ? 'both' : '',
     key === dayKey(today()) ? 'today' : '', key === dayKey(state.selected) ? 'selected' : ''].join(' ');
   return `<button type="button" class="${classes}" data-date="${key}"
-    aria-label="${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}: ${esc(names().intel)} ${label(shifts.intel)}, ${esc(names().pfizer)} ${label(shifts.pfizer)}">
-    <span class="num">${date.getUTCDate()}</span>${badges(shifts)}${state.notes[key] ? '<span class="note-dot"></span>' : ''}</button>`;
+    aria-label="${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}: ${esc(names().intel)} ${label(shifts.intel)}, ${esc(names().pfizer)} ${label(shifts.pfizer)}${isEditedDay(state.overrides[key], state.notes[key]) ? ', edited' : ''}">
+    <span class="num">${date.getUTCDate()}</span>${badges(shifts)}${editedDot(key)}</button>`;
 }
 function renderMonth() {
   const start = monthStart(state.cursor);
@@ -422,7 +428,7 @@ function dayRowHtml(date, whenHtml) {
   return `<button type="button" class="day-row ${showBothWorkingWash(shifts, state.hiddenPeople) ? 'both' : ''} ${key === dayKey(today()) ? 'today' : ''} ${key === dayKey(state.selected) ? 'selected' : ''}" data-date="${key}">
     <span class="when">${whenHtml}</span>${badges(shifts)}
     <span class="what"><span class="${isPersonHidden(state.hiddenPeople, 'intel') ? 'person-hidden' : ''}">${label(shifts.intel)}</span> / <span class="${isPersonHidden(state.hiddenPeople, 'pfizer') ? 'person-hidden' : ''}">${label(shifts.pfizer)}</span></span>
-    ${state.notes[key] ? '<span class="note-dot"></span>' : ''}${tag}</button>`;
+    ${editedDot(key)}${tag}</button>`;
 }
 function renderWeek() {
   const start = weekStart(state.cursor);
@@ -651,10 +657,12 @@ function renderChrome() {
     ? 'Generic calendar: Shift 1 and Shift 2 follow repeating patterns you can rename and change in settings. Sign in with Google to see and sync your shared calendar.'
     : 'Intel: C shift (CWW calendar, 2026–2027). Pfizer: Shift D, 28-day pattern — dates outside Jan–Jun 2027 are pattern-based projections, not confirmed roster dates. Shift times are not shown.';
   $('#activityOverline').textContent = isGeneric() ? 'THIS DEVICE' : 'SHARED CALENDAR';
-  $('#intelNameLabel').textContent = `${state.settings.intelName} calendar name`;
-  $('#pfizerNameLabel').textContent = `${state.settings.pfizerName} calendar name`;
-  $('#leaveIntelLabel').textContent = `${state.settings.intelName} annual leave allowance (days)`;
-  $('#leavePfizerLabel').textContent = `${state.settings.pfizerName} annual leave allowance (days)`;
+  // Settings labels stay generic — the actual names are the values
+  // typed into the text fields.
+  $('#intelNameLabel').textContent = 'Shift 1 calendar name';
+  $('#pfizerNameLabel').textContent = 'Shift 2 calendar name';
+  $('#leaveIntelLabel').textContent = 'Shift 1 annual leave allowance (days)';
+  $('#leavePfizerLabel').textContent = 'Shift 2 annual leave allowance (days)';
   $('#patternFields').classList.toggle('is-hidden', !isGeneric());
   $('#dataNote').textContent = isGeneric()
     ? 'Export saves a backup file of this generic calendar. Importing a shared-calendar backup while signed out stores it on this device only — sign in to view and sync it.'
@@ -738,7 +746,7 @@ function initPatternEditors() {
 }
 function renderPatternEditor(who) {
   const draft = patternDrafts[who];
-  const name = who === 'intel' ? state.settings.intelName : state.settings.pfizerName;
+  const name = who === 'intel' ? 'Shift 1' : 'Shift 2';
   const el = $(who === 'intel' ? '#patternEditorIntel' : '#patternEditorPfizer');
   const preview = draft.error ? '' : Array.from({ length: 28 }, (_, i) => {
     const d = addDays(parseKey(draft.anchor), i);

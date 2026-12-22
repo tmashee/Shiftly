@@ -120,8 +120,8 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .cell.selected{box-shadow:inset 0 0 0 2px #fff;background:var(--surface-2)}
 .cell.today.selected{background:var(--accent-2);box-shadow:inset 0 0 0 2px #fff}
 .cell .num{font-size:13px;font-weight:750;font-variant-numeric:tabular-nums;line-height:1}
-.cell .note-dot{position:absolute;top:5px;right:5px;width:5px;height:5px;
-  border-radius:50%;background:var(--gold)}
+.cell .edited-dot{position:absolute;top:5px;right:5px;width:5px;height:5px;
+  border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
 /* Intel + Pfizer always side by side, never stacked. */
 .badges{display:inline-flex;flex-direction:row;flex-wrap:nowrap;gap:3px;align-items:center;max-width:100%}
 .badge{display:inline-flex;align-items:center;justify-content:center;flex:none;
@@ -131,7 +131,13 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .badge.pfizer{border-radius:50%} /* P = circle */
 .badge.night{background:var(--night)}
 .badge.off,.badge.unknown{background:var(--surface-3);color:var(--muted);box-shadow:none}
-.badge.leave,.badge.hospital,.badge.overtime{background:#db2777}
+/* Status colours: overtime green, hospital rose, leave greyed out
+   (letter still visible). Off shows no badge on the calendar. */
+.badge.overtime{background:var(--green);color:#052e12}
+.badge.hospital{background:#f43f5e}
+.badge.leave{background:#636366;color:#e5e5ea}
+.badge-spacer{display:inline-block;flex:none;width:15px;height:15px}
+.cell .badge-spacer{width:9px;height:9px}
 /* Calendar-cell badges: 9px, smaller than hero/legend/sheet badges.
    Shapes kept: I rounded square, P circle (needs its own rule here or
    the .cell .badge radius above would override the circle). */
@@ -139,11 +145,15 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .cell .badge.pfizer{border-radius:50%}
 .cell .badges{gap:2px}
 
-.legend{display:flex;gap:11px;flex-wrap:wrap;align-items:center;
-  color:var(--muted);font-size:12px;margin:9px 4px 0;padding-right:64px}
-.swatch{display:inline-block;width:13px;height:13px;border-radius:4px;vertical-align:-2px}
+.legend{display:flex;gap:5px 9px;flex-wrap:wrap;align-items:center;
+  color:var(--muted);font-size:11.5px;margin:8px 4px 0;padding-right:64px}
+.swatch{display:inline-block;width:11px;height:11px;border-radius:3px;vertical-align:-1px}
 .swatch.day{background:var(--day)}.swatch.night{background:var(--night)}
+.swatch.overtime{background:var(--green)}.swatch.hospital{background:#f43f5e}
+.swatch.leave{background:#636366}
 .swatch.both{background:var(--both);border:1px solid var(--gold)}
+.legend-dot{display:inline-block;width:6px;height:6px;border-radius:50%;
+  background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.4);vertical-align:2px}
 footer{color:var(--faint);font-size:11.5px;margin-top:10px;padding:0 4px;line-height:1.5}
 
 /* Week / schedule rows inside the panel. */
@@ -159,7 +169,8 @@ footer{color:var(--faint);font-size:11.5px;margin-top:10px;padding:0 4px;line-he
 .day-row .when b{display:block;font-size:14px}
 .day-row .when span{color:var(--muted);font-size:11.5px}
 .day-row .what{color:var(--muted);font-size:13px;font-weight:600}
-.day-row .note-dot{width:6px;height:6px;border-radius:50%;background:var(--gold);flex:none}
+.day-row .edited-dot{width:6px;height:6px;border-radius:50%;background:#fff;
+  box-shadow:0 0 0 1px rgba(0,0,0,.4);flex:none}
 .tag{margin-left:auto;font-size:11px;font-weight:700;color:var(--gold);
   border:1px solid rgba(245,197,66,.5);border-radius:999px;padding:3px 9px;white-space:nowrap}
 .tag.off-tag{color:#7ee2a0;border-color:rgba(48,209,88,.45)}
