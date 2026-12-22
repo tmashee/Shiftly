@@ -122,12 +122,16 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .badge{display:inline-flex;align-items:center;justify-content:center;flex:none;
   width:15px;height:15px;border-radius:5px;font-style:normal;font-weight:800;
   font-size:9px;line-height:1;color:#fff;background:#ea580c}
-.badge.pfizer{border-radius:50%}
+.badge.intel{border-radius:5px} /* I = rounded square */
+.badge.pfizer{border-radius:50%} /* P = circle */
 .badge.night{background:var(--night)}
 .badge.off,.badge.unknown{background:var(--surface-3);color:var(--muted);box-shadow:none}
 .badge.leave,.badge.hospital,.badge.overtime{background:#db2777}
-/* Calendar-cell badges smaller than hero/legend/sheet badges. */
-.cell .badge{width:13px;height:13px;border-radius:4px;font-size:8px}
+/* Calendar-cell badges: 9px, smaller than hero/legend/sheet badges.
+   Shapes kept: I rounded square, P circle (needs its own rule here or
+   the .cell .badge radius above would override the circle). */
+.cell .badge{width:9px;height:9px;border-radius:3px;font-size:6px}
+.cell .badge.pfizer{border-radius:50%}
 .cell .badges{gap:2px}
 
 .legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;
