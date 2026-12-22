@@ -287,3 +287,98 @@ export function normalizeEventTime(value) {
   if (hour > 23) return text;
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
+
+// ---------- Sign-in robustness (pure helpers, unit-tested) ----------
+// Popup sign-in is unreliable on iOS (blocked/unsupported in some
+// contexts); these codes mean "try the redirect flow instead". A user
+// closing the popup themselves (auth/popup-closed-by-user) is a
+// cancellation, not a failure — never bounce them into a redirect.
+const REDIRECT_FALLBACK_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/operation-not-supported-in-this-environment',
+  'auth/internal-error'
+]);
+export const shouldFallbackToRedirect = code => REDIRECT_FALLBACK_CODES.has(code);
+
+// Friendly, actionable message for a Firebase Auth error, always with
+// the raw code so the exact failure is visible (no generic alerts).
+export function authErrorMessage(code, hostname) {
+  const host = hostname || 'this site';
+  const known = {
+    'auth/unauthorized-domain': `Sign-in failed (${code}) — add ${host} in Firebase Auth > Settings > Authorized domains.`,
+    'auth/popup-blocked': `Sign-in failed (${code}) — the browser blocked the Google popup. Allow popups for ${host}, or tap Continue with Google again to use the redirect flow.`,
+    'auth/popup-closed-by-user': `Sign-in cancelled (${code}) — the Google window was closed before finishing.`,
+    'auth/cancelled-popup-request': `Sign-in cancelled (${code}) — another sign-in attempt replaced this one.`,
+    'auth/network-request-failed': `Sign-in failed (${code}) — no connection to Google. Check your network and try again.`,
+    'auth/operation-not-allowed': `Sign-in failed (${code}) — Google sign-in is not enabled. Enable it in Firebase Auth > Sign-in method > Google.`,
+    'auth/credential-already-in-use': `Sign-in failed (${code}) — that Google account is already linked to another sign-in. Try again to sign in directly.`,
+    'auth/user-disabled': `Sign-in failed (${code}) — this account has been disabled in Firebase Auth.`,
+    'auth/too-many-requests': `Sign-in failed (${code}) — too many attempts. Wait a few minutes and try again.`
+  };
+  return known[code] || `Sign-in failed (${code || 'unknown error'}) — try again, and check Firebase Auth settings if it persists.`;
+}
+
+// One unmistakable sync line. Green dot only when signed in AND the
+// Firestore listener is live (enforced by the caller via dot class).
+export function syncStatusText({ signedIn, listenerLive, saving, offline, lastSyncedAt } = {}) {
+  if (!signedIn) return 'Not signed in — on-device only';
+  if (offline) return 'Signed in · Offline — changes saved on device';
+  if (saving || !listenerLive) return 'Signed in · Syncing…';
+  if (lastSyncedAt) {
+    const t = new Date(lastSyncedAt);
+    if (!Number.isNaN(t.getTime())) {
+      const hh = String(t.getHours()).padStart(2, '0');
+      const mm = String(t.getMinutes()).padStart(2, '0');
+      return `Signed in · Synced ${hh}:${mm}`;
+    }
+  }
+  return 'Signed in · Synced';
+}
+
+// The account panel is derived purely from the Firebase Auth user:
+// null/anonymous is signed out; any non-anonymous user is signed in.
+// There is no separate UI flag that can disagree with auth state.
+export function deriveAuthPanelState(user) {
+  const signedIn = !!user && !user.isAnonymous;
+  const identity = signedIn ? (user.displayName || user.email || 'Google account') : 'Not signed in';
+  return {
+    signedIn,
+    anonymous: !!user?.isAnonymous,
+    identityKey: user ? `${user.uid || 'unknown'}:${user.isAnonymous ? 'anonymous' : 'google'}` : 'signed-out',
+    identity,
+    email: signedIn ? (user.email || 'Google account') : 'Sign in to sync changes',
+    initial: signedIn ? (identity.trim()[0] || 'G').toUpperCase() : '',
+    authStatus: signedIn
+      ? `Signed in as ${identity}${user.email && user.email !== identity ? ` (${user.email})` : ''}. Changes sync to the shared calendar.`
+      : 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.'
+  };
+}
+
+// Small auth-state controller used by app.js and unit-tested with mock
+// users/effects. Every auth emission re-renders the panel immediately;
+// listener restart + signed-in work happen once per identity change,
+// so a duplicate emission (popup result + observer) cannot double-start
+// the Firestore listener, and a completed sign-in cannot leave the
+// panel showing signed-out.
+export function createAuthStateController(effects = {}) {
+  let identityKey = null;
+  let currentUser = null;
+  return {
+    handle(user) {
+      const panel = deriveAuthPanelState(user);
+      const changed = panel.identityKey !== identityKey;
+      const previousUser = currentUser;
+      currentUser = user || null;
+      identityKey = panel.identityKey;
+      effects.onPanel?.(panel, currentUser, changed);
+      if (changed) {
+        effects.onListenerStop?.(previousUser, currentUser, panel);
+        if (currentUser) effects.onListenerStart?.(currentUser, panel);
+        if (panel.signedIn) effects.onSignedIn?.(currentUser, panel);
+        if (!currentUser) effects.onSignedOut?.(panel);
+      }
+      return { panel, changed };
+    },
+    current: () => currentUser
+  };
+}

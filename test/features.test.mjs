@@ -6,7 +6,9 @@ import {
   countdownLabel, bothWorkingStretch,
   leaveBalance, leaveUsedInYear, bridgeOpportunities, leaveWarnings,
   bothOffEffective, normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
-  normalizeCalendarNames, normalizeEventTime
+  normalizeCalendarNames, normalizeEventTime,
+  shouldFallbackToRedirect, authErrorMessage, syncStatusText,
+  deriveAuthPanelState, createAuthStateController
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -201,5 +203,85 @@ assert.equal(showBothWorkingWash(clashDay, { intel: true, pfizer: false }), fals
 assert.equal(showBothWorkingWash(clashDay, { intel: false, pfizer: true }), false);
 assert.equal(showBothWorkingWash({ intel: 'off', pfizer: 'day' }, null), false);
 assert.equal(showBothWorkingWash({ intel: 'leave', pfizer: 'day' }, null), false);
+
+// --- Sign-in robustness: redirect fallback, error mapping, sync text ---
+assert.equal(shouldFallbackToRedirect('auth/popup-blocked'), true);
+assert.equal(shouldFallbackToRedirect('auth/operation-not-supported-in-this-environment'), true);
+assert.equal(shouldFallbackToRedirect('auth/internal-error'), true);
+// User cancelling is not a failure: no redirect bounce.
+assert.equal(shouldFallbackToRedirect('auth/popup-closed-by-user'), false);
+assert.equal(shouldFallbackToRedirect('auth/unauthorized-domain'), false);
+assert.equal(shouldFallbackToRedirect(undefined), false);
+
+assert.match(authErrorMessage('auth/unauthorized-domain', 'tmashee.github.io'),
+  /auth\/unauthorized-domain.*add tmashee\.github\.io in Firebase Auth > Settings > Authorized domains/);
+assert.match(authErrorMessage('auth/operation-not-allowed', 'example.com'),
+  /Google sign-in is not enabled.*Sign-in method > Google/);
+assert.match(authErrorMessage('auth/network-request-failed', 'example.com'), /no connection to Google/);
+assert.match(authErrorMessage('auth/popup-blocked', 'example.com'), /blocked the Google popup/);
+assert.match(authErrorMessage('auth/popup-closed-by-user', 'example.com'), /cancelled/);
+assert.match(authErrorMessage('auth/something-new', 'example.com'), /auth\/something-new/);
+assert.match(authErrorMessage(undefined, 'example.com'), /unknown error/);
+
+assert.equal(syncStatusText({ signedIn: false, listenerLive: true }), 'Not signed in — on-device only');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: false }), 'Signed in · Syncing…');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, saving: true }), 'Signed in · Syncing…');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, offline: true }),
+  'Signed in · Offline — changes saved on device');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true }), 'Signed in · Synced');
+const syncedAt = new Date(2026, 11, 22, 3, 42).getTime();
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, lastSyncedAt: syncedAt }),
+  'Signed in · Synced 03:42');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, lastSyncedAt: 'junk' }),
+  'Signed in · Synced');
+assert.equal(syncStatusText(), 'Not signed in — on-device only');
+
+// --- Auth panel derivation + state transitions (mock users/effects) ---
+assert.deepEqual(deriveAuthPanelState(null), {
+  signedIn: false, anonymous: false, identityKey: 'signed-out',
+  identity: 'Not signed in', email: 'Sign in to sync changes', initial: '',
+  authStatus: 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.'
+});
+const anonUser = { uid: 'anon1', isAnonymous: true };
+assert.equal(deriveAuthPanelState(anonUser).signedIn, false);
+assert.equal(deriveAuthPanelState(anonUser).identityKey, 'anon1:anonymous');
+const googleUser = { uid: 'g1', isAnonymous: false, displayName: 'Test Person', email: 'person@example.com' };
+const googlePanel = deriveAuthPanelState(googleUser);
+assert.equal(googlePanel.signedIn, true);
+assert.equal(googlePanel.identity, 'Test Person');
+assert.equal(googlePanel.email, 'person@example.com');
+assert.equal(googlePanel.initial, 'T');
+assert.match(googlePanel.authStatus, /Signed in as Test Person \(person@example\.com\)/);
+assert.equal(deriveAuthPanelState({ uid: 'g2', isAnonymous: false, email: 'only@example.com' }).identity,
+  'only@example.com');
+
+const events = [];
+const controller = createAuthStateController({
+  onPanel: panel => events.push(`panel:${panel.signedIn ? 'in' : 'out'}`),
+  onListenerStop: () => events.push('listener:stop'),
+  onListenerStart: user => events.push(`listener:start:${user.uid}`),
+  onSignedIn: user => events.push(`signed-in:${user.uid}`),
+  onSignedOut: () => events.push('signed-out')
+});
+// signed out -> anonymous -> Google (popup result) -> duplicate
+// observer emission -> sign out -> anonymous again.
+controller.handle(null);
+controller.handle(anonUser);
+const completed = controller.handle(googleUser);
+assert.equal(completed.panel.signedIn, true); // completed sign-in: panel in, never stuck out
+assert.equal(completed.changed, true);
+const duplicate = controller.handle(googleUser);
+assert.equal(duplicate.changed, false); // no double listener restart
+controller.handle(null);
+controller.handle({ uid: 'anon2', isAnonymous: true });
+assert.deepEqual(events, [
+  'panel:out', 'listener:stop', 'signed-out',
+  'panel:out', 'listener:stop', 'listener:start:anon1',
+  'panel:in', 'listener:stop', 'listener:start:g1', 'signed-in:g1',
+  'panel:in',
+  'panel:out', 'listener:stop', 'signed-out',
+  'panel:out', 'listener:stop', 'listener:start:anon2'
+]);
+assert.equal(controller.current().uid, 'anon2');
 
 console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');

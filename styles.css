@@ -279,6 +279,9 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
   background:rgba(255,255,255,.08);color:var(--text);display:grid;place-items:center;flex:none}
 .panel-sync{display:flex;align-items:center;gap:8px;font-size:13px;color:#d1d1d6;margin-top:11px}
 .panel-note{color:#d1d1d6;font-size:13px;margin:8px 0 0}
+.panel-note.is-error{color:#ffb4a2;background:rgba(255,69,58,.14);border:1px solid rgba(255,69,58,.35);
+  border-radius:12px;padding:9px 11px;line-height:1.45}
+.panel-auth:disabled{opacity:.55}
 .panel-auth{width:100%;margin-top:9px;border:0;background:var(--accent);color:#fff;
   padding:10px;border-radius:12px;font-size:14px;font-weight:700;min-height:44px}
 .panel-auth.signed-in{background:rgba(255,255,255,.12);color:var(--text)}
