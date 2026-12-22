@@ -1,8 +1,65 @@
-const CACHE = 'shiftly-v11';
-const ASSETS = ['./', './index.html', './styles.css', './app.js', './shifts.js', './features.js', './manifest.json', './icon.svg'];
-self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS))));
-self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));
-self.addEventListener('fetch', event => event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request))));
+// Shiftly service worker — v12.
+// The v11 worker was cache-first for everything, including index.html,
+// with unversioned asset URLs: after the PR #3 merge it served the new
+// HTML shell with stale styles/scripts, leaving a broken page. This
+// worker is network-first for navigations/HTML, cache-first only for
+// versioned (?v=13) assets, activates immediately (skipWaiting +
+// clients.claim) and deletes every old cache on activate, so a client
+// stuck on the broken shell recovers on its next load.
+const CACHE = 'shiftly-v13';
+const ASSETS = ['./', './index.html', './styles.css?v=13', './app.js?v=13',
+  './shifts.js?v=13', './features.js?v=13', './manifest.json', './icon.svg'];
+self.addEventListener('install', event => {
+  event.waitUntil(caches.open(CACHE)
+    .then(cache => cache.addAll(ASSETS))
+    .then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const hadOldCache = keys.some(key => key !== CACHE);
+    await Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)));
+    await self.clients.claim();
+    if (hadOldCache) {
+      // Upgrade from a previous worker: pages still showing the stale
+      // cached shell have no reload logic of their own, so navigate
+      // them once onto the fresh HTML + versioned assets. This only
+      // runs when an old cache existed, so it cannot loop.
+      const clients = await self.clients.matchAll({ type: 'window' });
+      // Fire-and-forget: awaiting navigate() here deadlocks, because
+      // the navigation fetch waits for this worker to finish activating.
+      clients.forEach(client => { client.navigate(client.url).catch(() => {}); });
+    }
+  })());
+});
+self.addEventListener('fetch', event => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return; // Firebase etc: straight to network
+  const isHtml = request.mode === 'navigate' || url.pathname.endsWith('/') || url.pathname.endsWith('.html');
+  if (isHtml) {
+    // Network-first: fresh HTML (with its versioned asset URLs) wins;
+    // cached shell only as an offline fallback.
+    event.respondWith(fetch(request)
+      .then(response => {
+        const copy = response.clone();
+        caches.open(CACHE).then(cache => cache.put('./index.html', copy));
+        return response;
+      })
+      .catch(() => caches.match('./index.html')));
+    return;
+  }
+  // Versioned assets are immutable per version: cache-first, then
+  // network (and populate the cache for next time).
+  event.respondWith(caches.match(request).then(cached => cached || fetch(request).then(response => {
+    if (response.ok) {
+      const copy = response.clone();
+      caches.open(CACHE).then(cache => cache.put(request, copy));
+    }
+    return response;
+  })));
+});
 // Web-push (FCM) scaffolding: displays pushes once a sender is configured
 // (see README "Notifications"). Handles both notification and data payloads.
 self.addEventListener('push', event => {

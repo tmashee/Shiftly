@@ -26,17 +26,17 @@ input,textarea,select{font-size:16px} /* stops iOS focus zoom */
 
 /* Header — like the old Shiftly: overline + title left, actions right. */
 .app-header{display:flex;align-items:center;justify-content:space-between;
-  padding:calc(14px + env(safe-area-inset-top)) 20px 6px}
-.overline{margin:0 0 3px;font-size:10px;font-weight:800;letter-spacing:.13em;color:var(--muted)}
-h1{margin:0;font-size:24px;letter-spacing:-.035em;line-height:1.05}
+  padding:calc(8px + env(safe-area-inset-top)) 18px 2px}
+.overline{margin:0 0 1px;font-size:9px;font-weight:800;letter-spacing:.13em;color:var(--muted)}
+h1{margin:0;font-size:19px;letter-spacing:-.035em;line-height:1.05}
 h2{margin:0;font-size:19px;letter-spacing:-.03em}
-.header-actions{display:flex;align-items:center;gap:10px}
-.today-button{min-height:44px;padding:0 18px;border:0;border-radius:22px;
-  background:var(--surface-2);color:var(--text);font-weight:700;font-size:14px}
+.header-actions{display:flex;align-items:center;gap:7px}
+.today-button{min-height:38px;padding:0 15px;border:0;border-radius:19px;
+  background:var(--surface-2);color:var(--text);font-weight:700;font-size:13px}
 .today-button:active{background:var(--surface-3)}
 .header-avatar-btn{position:relative;border:0;background:none;padding:5px;
   min-width:44px;min-height:44px;border-radius:50%;display:grid;place-items:center;flex:none}
-.header-avatar{width:34px;height:34px;border-radius:50%;
+.header-avatar{width:31px;height:31px;border-radius:50%;
   background:linear-gradient(145deg,#5b8cff,#2f62d6);border:1px solid rgba(255,255,255,.24);
   color:#fff;display:grid;place-items:center;font-weight:800;font-size:15px;overflow:hidden;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 2px 8px rgba(0,0,0,.35)}
@@ -49,33 +49,33 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .sync-dot.is-blocked{background:var(--red)}
 @keyframes syncPulse{0%,100%{opacity:1}50%{opacity:.35}}
 
-.screen{padding:10px 16px calc(118px + env(safe-area-inset-bottom));
+.screen{padding:4px 14px calc(104px + env(safe-area-inset-bottom));
   -webkit-overflow-scrolling:touch}
 
 /* Hero — the old next-shift / selected-day card, dark. */
-.hero{margin:6px 0 12px;padding:14px;border-radius:24px;
+.hero{margin:3px 0 9px;padding:10px 12px;border-radius:20px;
   background:var(--surface);
   border:1px solid var(--border);box-shadow:0 12px 28px rgba(0,0,0,.35)}
 .hero-top{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
-.hero-date{margin:0;font-size:19px;font-weight:800;letter-spacing:-.03em;line-height:1.15}
-.hero-meta{margin:5px 0 0;font-size:13px;font-weight:600;color:var(--muted)}
-.hero-status{padding:6px 9px;border-radius:9px;background:rgba(255,255,255,.09);
+.hero-date{margin:0;font-size:16px;font-weight:800;letter-spacing:-.03em;line-height:1.15}
+.hero-meta{margin:2px 0 0;font-size:11.5px;font-weight:600;color:var(--muted)}
+.hero-status{padding:4px 8px;border-radius:9px;background:rgba(255,255,255,.09);
   font-size:11px;font-weight:800;white-space:nowrap}
 .hero-status.both-off{color:#7ee2a0}.hero-status.both-work{color:var(--gold)}
-.hero-shifts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:11px}
-.hero-shift{display:flex;align-items:center;gap:9px;padding:8px 12px;border-radius:14px;
+.hero-shifts{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}
+.hero-shift{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:13px;min-height:44px;
   background:rgba(255,255,255,.07);border:1px solid var(--border);text-align:left;width:100%}
 .hero-shift:active{background:rgba(255,255,255,.12)}
 .hero-shift b{display:block;font-size:13px;letter-spacing:.02em}
 .hero-shift span{display:block;font-size:12px;color:var(--muted);font-weight:600}
 .hero-shift.day{box-shadow:inset 3px 0 0 var(--day)}
 .hero-shift.night{box-shadow:inset 3px 0 0 var(--night)}
-.hero-note{margin:11px 0 0;padding:9px 11px;border-radius:11px;
+.hero-note{margin:8px 0 0;padding:7px 10px;border-radius:11px;
   background:rgba(255,255,255,.08);font-size:13px;line-height:1.4}
 .hero-note strong{margin-right:5px;font-size:10px;letter-spacing:.08em;color:var(--gold)}
 .hero-summary{display:flex;justify-content:space-between;gap:8px;white-space:nowrap;width:100%;overflow:hidden;
-  margin-top:12px;padding:10px 2px 0;border:0;border-top:1px solid rgba(255,255,255,.1);
-  background:none;font-size:12px;color:var(--muted);font-weight:600;text-align:left;min-height:40px;align-items:center}
+  margin-top:8px;padding:7px 2px 0;border:0;border-top:1px solid rgba(255,255,255,.1);
+  background:none;font-size:12px;color:var(--muted);font-weight:600;text-align:left;min-height:34px;align-items:center}
 .hero-summary b{color:var(--text)}
 /* Upcoming overlay rows (clashes first, both-off secondary). */
 .upcoming-row{display:flex;align-items:center;gap:11px;width:100%;min-height:56px;
@@ -92,20 +92,20 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
   border-radius:12px;background:rgba(245,197,66,.1);color:#f3d887;font-size:12.5px;font-weight:600}
 
 /* Month panel — the old calendar card. */
-.month-panel{position:relative;padding:10px 12px 10px;border:1px solid var(--border);
+.month-panel{position:relative;padding:7px 10px 8px;border:1px solid var(--border);
   border-radius:24px;background:var(--surface);box-shadow:0 12px 28px rgba(0,0,0,.3);
   touch-action:pan-y}
-.month-navigation{display:flex;align-items:center;justify-content:space-between;padding:0 2px 6px}
-.month-heading{border:0;background:none;font-size:18px;font-weight:800;
-  letter-spacing:-.03em;color:var(--text);min-height:44px;padding:0 10px}
-.nav-button,.close-button{display:grid;place-items:center;width:44px;height:44px;
+.month-navigation{display:flex;align-items:center;justify-content:space-between;padding:0 2px 3px}
+.month-heading{border:0;background:none;font-size:16px;font-weight:800;
+  letter-spacing:-.03em;color:var(--text);min-height:38px;padding:0 10px}
+.nav-button,.close-button{display:grid;place-items:center;width:40px;height:40px;
   border:1px solid var(--border);border-radius:14px;background:var(--surface-2);
   color:var(--text);font-size:22px;line-height:1}
 .nav-button:active,.close-button:active{background:var(--surface-3)}
 .weekdays,.month-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
 .weekdays{margin-bottom:5px}
 .weekdays span{text-align:center;color:var(--faint);font-size:11px;font-weight:750}
-.cell{position:relative;min-height:48px;padding:6px 3px 5px;overflow:hidden;min-width:0;border:0;border-radius:14px;
+.cell{position:relative;min-height:44px;padding:5px 3px 4px;overflow:hidden;min-width:0;border:0;border-radius:14px;
   background:transparent;color:var(--text);display:flex;flex-direction:column;
   align-items:center;gap:4px;width:100%}
 .cell:active{transform:scale(.96)}
@@ -134,12 +134,12 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .cell .badge.pfizer{border-radius:50%}
 .cell .badges{gap:2px}
 
-.legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;
-  color:var(--muted);font-size:12.5px;margin:13px 4px 0;padding-right:72px}
+.legend{display:flex;gap:11px;flex-wrap:wrap;align-items:center;
+  color:var(--muted);font-size:12px;margin:9px 4px 0;padding-right:64px}
 .swatch{display:inline-block;width:13px;height:13px;border-radius:4px;vertical-align:-2px}
 .swatch.day{background:var(--day)}.swatch.night{background:var(--night)}
 .swatch.both{background:var(--both);border:1px solid var(--gold)}
-footer{color:var(--faint);font-size:12px;margin-top:16px;padding:0 4px;line-height:1.5}
+footer{color:var(--faint);font-size:11.5px;margin-top:10px;padding:0 4px;line-height:1.5}
 
 /* Week / schedule rows inside the panel. */
 .day-rows{display:grid;gap:6px}
@@ -159,26 +159,33 @@ footer{color:var(--faint);font-size:12px;margin-top:16px;padding:0 4px;line-heig
   border:1px solid rgba(245,197,66,.5);border-radius:999px;padding:3px 9px;white-space:nowrap}
 .tag.off-tag{color:#7ee2a0;border-color:rgba(48,209,88,.45)}
 
-/* Floating + — bottom corner, clear of the frosted menu. */
-.fab{position:fixed;right:18px;bottom:calc(96px + env(safe-area-inset-bottom));z-index:7;
-  width:56px;height:56px;border:0;border-radius:50%;
+/* Floating + — anchored to the calendar panel's bottom-right corner,
+   overlapping the corner slightly like a card action button. Sticky
+   within the panel so it stays visible above the frosted menu while
+   scrolling longer views (Week/Day/Schedule), then settles at the
+   panel corner. Negative right/bottom margins push it over the panel
+   edge; the legend keeps right padding so its text stays clear, and
+   the top margin keeps it off the last row of dates. */
+.fab{position:sticky;bottom:calc(86px + env(safe-area-inset-bottom));z-index:7;
+  display:grid;place-items:center;margin:6px -18px -18px auto;
+  width:48px;height:48px;border:0;border-radius:50%;
   background:linear-gradient(145deg,#5b8cff,#2f62d6);color:#fff;
-  font-size:30px;font-weight:500;line-height:1;display:grid;place-items:center;
+  font-size:28px;font-weight:500;line-height:1;
   box-shadow:0 10px 26px rgba(47,98,214,.5),inset 0 1px 0 rgba(255,255,255,.3)}
 .fab:active{transform:scale(.94)}
 
 /* Frosted floating bottom menu (Flow family). */
 nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bottom));
   left:50%;transform:translateX(-50%);width:min(516px,calc(100% - 24px));
-  margin:0;padding:6px;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;
-  background:rgba(28,28,30,.32);border:1px solid rgba(255,255,255,.18);border-radius:24px;
+  margin:0;padding:5px;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;
+  background:rgba(28,28,30,.25);border:1px solid rgba(255,255,255,.18);border-radius:22px;
   backdrop-filter:blur(34px) saturate(220%);-webkit-backdrop-filter:blur(34px) saturate(220%);
   z-index:6;box-shadow:0 10px 32px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08)}
 .nav{border:0;background:none;color:#cfcfd6;border-radius:16px;display:flex;
-  flex-direction:column;align-items:center;justify-content:center;gap:3px;
-  min-height:54px;padding:6px 2px}
-.nav svg{width:24px;height:24px;display:block}
-.nav small{font-size:11px;font-weight:600}
+  flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  min-height:47px;padding:5px 2px}
+.nav svg{width:21px;height:21px;display:block}
+.nav small{font-size:10.5px;font-weight:600}
 .nav.active{background:linear-gradient(145deg,#3563e0,#1d4bb8);color:#fff;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
 
@@ -219,6 +226,10 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
   border-radius:16px;background:rgba(255,255,255,.08)}
 .note-fields label{display:grid;gap:6px;color:#d1d1d6;font-size:13px;font-weight:700}
 .note-fields .cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.note-fields label{min-width:0}
+.note-fields .field-label{font-size:12px;color:var(--muted)}
+.note-fields input{min-width:0;text-overflow:ellipsis}
+.note-fields input::placeholder{color:var(--faint);font-weight:600}
 .note-fields input,.note-fields textarea,.panel-field input{
   width:100%;min-height:46px;padding:10px 12px;border:1px solid rgba(255,255,255,.14);
   border-radius:12px;background:rgba(0,0,0,.32);color:var(--text);font-family:inherit}
@@ -233,16 +244,16 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 /* Account panel (Flow family, frosted, top-right). */
 .account-panel{position:fixed;inset:0;z-index:25}
 .panel-shade{position:absolute;inset:0;background:rgba(0,0,0,.36)}
-.panel-card{position:absolute;top:calc(env(safe-area-inset-top) + 62px);right:12px;
-  width:min(340px,calc(100vw - 24px));max-height:calc(100dvh - 120px);overflow-y:auto;
+.panel-card{position:absolute;top:calc(env(safe-area-inset-top) + 54px);right:10px;
+  width:min(300px,calc(100vw - 20px));max-height:calc(100dvh - 104px);overflow-y:auto;
   -webkit-overflow-scrolling:touch;overscroll-behavior:contain;
   background:rgba(28,28,30,.32);border:1px solid rgba(255,255,255,.18);border-radius:22px;
-  padding:16px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 48px rgba(0,0,0,.45);
+  padding:12px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 48px rgba(0,0,0,.45);
   backdrop-filter:blur(34px) saturate(220%);-webkit-backdrop-filter:blur(34px) saturate(220%);
   transform-origin:top right;animation:panelIn .18s ease}
 @keyframes panelIn{from{opacity:0;transform:translateY(-8px) scale(.98)}to{opacity:1;transform:none}}
 .panel-account{display:flex;align-items:center;gap:12px}
-.panel-avatar{width:48px;height:48px;border-radius:50%;
+.panel-avatar{width:40px;height:40px;border-radius:50%;
   background:linear-gradient(145deg,#5b8cff,#2f62d6);border:1px solid rgba(255,255,255,.24);
   color:#fff;display:grid;place-items:center;font-weight:800;font-size:20px;flex:none;
   overflow:hidden;box-shadow:inset 0 1px 0 rgba(255,255,255,.28)}
@@ -250,19 +261,19 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 .panel-avatar svg{width:26px;height:26px}
 .panel-who{flex:1;min-width:0}
 .panel-who b,.panel-who small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.panel-who b{font-size:17px}
-.panel-who small{font-size:13px;color:#d1d1d6;margin-top:2px}
-.panel-close{width:44px;height:44px;border:1px solid rgba(255,255,255,.16);border-radius:12px;
+.panel-who b{font-size:15px}
+.panel-who small{font-size:12px;color:#d1d1d6;margin-top:1px}
+.panel-close{width:40px;height:40px;border:1px solid rgba(255,255,255,.16);border-radius:12px;
   background:rgba(255,255,255,.08);color:var(--text);display:grid;place-items:center;flex:none}
-.panel-sync{display:flex;align-items:center;gap:9px;font-size:14px;color:#d1d1d6;margin-top:16px}
+.panel-sync{display:flex;align-items:center;gap:8px;font-size:13px;color:#d1d1d6;margin-top:11px}
 .panel-note{color:#d1d1d6;font-size:13px;margin:8px 0 0}
-.panel-auth{width:100%;margin-top:12px;border:0;background:var(--accent);color:#fff;
-  padding:12px;border-radius:12px;font-size:15px;font-weight:700;min-height:50px}
+.panel-auth{width:100%;margin-top:9px;border:0;background:var(--accent);color:#fff;
+  padding:10px;border-radius:12px;font-size:14px;font-weight:700;min-height:44px}
 .panel-auth.signed-in{background:rgba(255,255,255,.12);color:var(--text)}
-.panel-actions{display:grid;gap:10px;margin-top:16px;border-top:1px solid rgba(255,255,255,.14);padding-top:16px}
+.panel-actions{display:grid;gap:8px;margin-top:11px;border-top:1px solid rgba(255,255,255,.14);padding-top:11px}
 .panel-field{display:grid;gap:5px;color:#d1d1d6;font-size:13px;font-weight:600}
 .panel-actions button{border:0;background:rgba(255,255,255,.12);color:var(--text);
-  font-weight:700;border-radius:12px;padding:11px;min-height:50px}
+  font-weight:700;border-radius:12px;padding:9px;min-height:44px}
 
 @media (min-width:540px){.cell{min-height:64px}}
 @media (prefers-reduced-motion:reduce){
@@ -274,7 +285,7 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 
 /* Activity bell + badge, toast, planner/activity sheets */
 .bell-button{position:relative;border:0;background:var(--surface-2);color:var(--text);
-  width:44px;height:44px;border-radius:50%;display:grid;place-items:center;flex:none}
+  width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none}
 .bell-button svg{width:21px;height:21px}
 .bell-badge{position:absolute;top:-2px;right:-2px;min-width:19px;height:19px;padding:0 5px;
   border-radius:999px;background:var(--red);color:#fff;font-size:11px;font-weight:800;
@@ -313,3 +324,15 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 .bridge-row small{color:var(--muted);font-size:12.5px}
 .bridge-score{text-align:right;font-weight:800;color:#7ee2a0;font-size:14px;line-height:1.25}
 .bridge-score small{color:var(--muted);font-weight:600}
+
+/* Person visibility toggle (hero tiles): hidden person's badges and
+   shift text dim across calendar, rows, overlay and legend. */
+.person-hidden{opacity:.14;filter:grayscale(1)}
+.legend .person-hidden{opacity:.35}
+.hero-shift.is-person-hidden{opacity:.55}
+.hero-shift.is-person-hidden .badge{opacity:.35;filter:grayscale(1)}
+.panel-field input{min-height:42px;padding:8px 11px}
+.panel-note{font-size:12px}
+.panel-actions:has(>#openActivityPanel){grid-template-columns:1fr 1fr}
+.note-fields input::placeholder{font-size:14px}
+.panel-field{font-size:12px}
