@@ -1,6 +1,7 @@
 import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
-  upcomingBothOff, countdownLabel, bothWorkingStretch, leaveBalance, bridgeOpportunities,
+  upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
+  leaveBalance, bridgeOpportunities,
   leaveWarnings, bothOffEffective, bothWorkingEffective } from './features.js';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
@@ -300,7 +301,6 @@ function renderDayView() {
     `<b>${fmt(date, { weekday: 'long' })}</b><span>${fmt(date, { day: 'numeric', month: 'long', year: 'numeric' })}</span>`) + '</div>';
 }
 
-let summaryExpanded = false;
 function renderHero() {
   const date = state.selected;
   const key = dayKey(date);
@@ -309,29 +309,19 @@ function renderHero() {
   const note = state.notes[key] || {};
   const start = monthStart(state.cursor);
   const daysInMonth = utcDate(start.getUTCFullYear(), start.getUTCMonth() + 2, 0).getUTCDate();
-  const bothOffDays = [];
   let bothWorkCount = 0;
   for (let i = 0; i < daysInMonth; i++) {
-    const d = addDays(start, i); const s = shiftsFor(d);
-    if (bothOffEffective(s)) bothOffDays.push(d);
-    if (bothWorkingEffective(s)) bothWorkCount++;
+    if (bothWorkingEffective(shiftsFor(addDays(start, i)))) bothWorkCount++;
   }
-  const upcoming = upcomingBothOff(shiftsFor, today(), 8);
-  const nextBothOff = upcoming[0] || null;
-  const stretch = bothWorkingStretch(shiftsFor, today(), 14, 5);
+  // Clash-first summary: next both-working day leads; both-off days are
+  // secondary, inside the overlay the summary opens.
+  const clash = nextClash(shiftsFor, today());
+  const clashWhen = !clash ? 'No clashes ahead'
+    : dayKey(clash.date) === dayKey(today())
+      ? `Clash <b>today${clash.stretch && clash.stretch.length > 1 ? ` · ${clash.stretch.length}-day stretch` : ''}</b>`
+      : `Next clash <b>${fmt(clash.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${countdownLabel(today(), clash.date)}</b>`;
   const statusCls = bothOff(shifts) ? 'both-off' : bothWorking(shifts) ? 'both-work' : '';
   const noteText = [note.title, note.time, note.location, note.text].filter(Boolean).join(' · ');
-  const breakdown = summaryExpanded
-    ? `<div class="hero-breakdown">
-        <p class="bd-head">Upcoming days off together · ${bothWorkCount} both-working this month</p>
-        ${upcoming.map(d => `<div class="bd-row"><span>${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })}</span><b>${countdownLabel(today(), d)}</b></div>`).join('')
-          || '<div class="bd-row"><span>None found in the next year</span><b>—</b></div>'}
-        ${stretch ? `<p class="bd-warn">⚠ Both working ${stretch.length} days in a row, ${fmt(stretch.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(stretch.end, { weekday: 'short', day: 'numeric', month: 'short' })}.</p>` : ''}
-        <div class="bd-actions">
-          <button type="button" id="openPlanner">Leave planner</button>
-          <button type="button" id="openActivity2">Activity</button>
-        </div>
-      </div>` : '';
   $('#hero').innerHTML = `
     <div class="hero-top">
       <div>
@@ -349,14 +339,58 @@ function renderHero() {
       </button>
     </div>
     ${noteText ? `<p class="hero-note"><strong>NOTE</strong>${esc(noteText)}</p>` : ''}
-    <button type="button" class="hero-summary" id="heroSummary" aria-expanded="${summaryExpanded}">
-      <span><b>${bothOffDays.length}</b> off together</span>
-      <span>Next off together <b>${nextBothOff ? `${fmt(nextBothOff, { weekday: 'short', day: 'numeric', month: 'short' })} · ${countdownLabel(today(), nextBothOff)}` : '—'}</b> ${summaryExpanded ? '▾' : '▸'}</span>
-    </button>${breakdown}`;
-  $('#heroSummary').onclick = () => { summaryExpanded = !summaryExpanded; render(); };
-  const op = $('#openPlanner'); if (op) op.onclick = openPlanner;
-  const oa = $('#openActivity2'); if (oa) oa.onclick = openActivity;
+    <button type="button" class="hero-summary" id="heroSummary" aria-haspopup="dialog" aria-label="Upcoming clash days and days off together">
+      <span><b>${bothWorkCount}</b> clash day${bothWorkCount === 1 ? '' : 's'}</span>
+      <span>${clashWhen} ▸</span>
+    </button>`;
+  $('#heroSummary').onclick = openUpcoming;
   document.querySelectorAll('[data-edit-day]').forEach(el => el.onclick = () => openDaySheet(state.selected));
+}
+
+// ---------- Upcoming overlay: clashes first, both-off secondary ----------
+// Opens as a frosted sheet over the calendar; never expands inline, so
+// the calendar never shifts down.
+function openUpcoming() {
+  const t = today();
+  const clashes = upcomingClashes(shiftsFor, t, 8);
+  const stretches = clashStretches(shiftsFor, t, 4);
+  const stretchWarn = bothWorkingStretch(shiftsFor, t, 14, 5);
+  const offs = upcomingBothOff(shiftsFor, t, 8);
+  const stretchFor = d => stretches.find(s => d >= s.start && d <= s.end && s.length > 1);
+  const clashRow = c => {
+    const st = stretchFor(c.date);
+    return `<button type="button" class="upcoming-row" data-upcoming-date="${dayKey(c.date)}">
+      ${badges({ intel: c.intel, pfizer: c.pfizer })}
+      <span class="upcoming-when"><b>${fmt(c.date, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+      <small>${esc(names().intel)} ${shiftLabel(c.intel)} · ${esc(names().pfizer)} ${shiftLabel(c.pfizer)}${st ? ` · ${st.length}-day stretch` : ''}</small></span>
+      ${c.kind === 'hard' ? '<span class="tag hard-tag">Hard clash</span>' : ''}
+      <b class="upcoming-count">${countdownLabel(t, c.date)}</b></button>`;
+  };
+  const offRow = d => `<button type="button" class="upcoming-row" data-upcoming-date="${dayKey(d)}">
+      ${badges(shiftsFor(d))}
+      <span class="upcoming-when"><b>${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+      <small>Both off</small></span>
+      <b class="upcoming-count">${countdownLabel(t, d)}</b></button>`;
+  $('#upcomingBody').innerHTML = `
+    <p class="bd-head">Clash days — both working</p>
+    ${stretchWarn ? `<p class="bd-warn">⚠ Both working ${stretchWarn.length} days in a row, ${fmt(stretchWarn.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(stretchWarn.end, { weekday: 'short', day: 'numeric', month: 'short' })}.</p>` : ''}
+    ${clashes.length ? clashes.map(clashRow).join('') : '<p class="sheet-status">No clash days in the next year.</p>'}
+    <p class="bd-head">Days off together</p>
+    ${offs.length ? offs.map(offRow).join('') : '<p class="sheet-status">None found in the next year.</p>'}
+    <div class="bd-actions">
+      <button type="button" id="openPlanner">Leave planner</button>
+      <button type="button" id="openActivity2">Activity</button>
+    </div>`;
+  openSheet('#upcomingSheet');
+  document.querySelectorAll('[data-upcoming-date]').forEach(el => el.onclick = () => {
+    closeSheets2();
+    state.selected = parseKey(el.dataset.upcomingDate);
+    state.cursor = state.selected;
+    render();
+    openDaySheet(state.selected);
+  });
+  $('#openPlanner').onclick = () => { closeSheets2(); openPlanner(); };
+  $('#openActivity2').onclick = () => { closeSheets2(); openActivity(); };
 }
 
 // ---------- Day sheet (tap a date, or the + button) ----------
@@ -511,7 +545,16 @@ $('#googleSignIn').onclick = signInWithGoogle;
 $('#signOutButton').onclick = signOutUser;
 // ---------- Activity feed ----------
 function openSheet(id) { $('#sheetScrim2').classList.remove('is-hidden'); $(id).classList.remove('is-hidden'); document.body.style.overflow = 'hidden'; }
-function closeSheets2() { $('#sheetScrim2').classList.add('is-hidden'); $('#activitySheet').classList.add('is-hidden'); $('#plannerSheet').classList.add('is-hidden'); document.body.style.overflow = ''; }
+function closeSheets2() { $('#sheetScrim2').classList.add('is-hidden'); $('#activitySheet').classList.add('is-hidden'); $('#plannerSheet').classList.add('is-hidden'); $('#upcomingSheet').classList.add('is-hidden'); document.body.style.overflow = ''; }
+// Swipe down on a sheet's grab handle to dismiss it.
+document.querySelectorAll('.day-sheet .sheet-handle').forEach(handle => {
+  let startY = null;
+  handle.addEventListener('touchstart', e => { startY = e.changedTouches[0].clientY; }, { passive: true });
+  handle.addEventListener('touchend', e => {
+    if (startY !== null && e.changedTouches[0].clientY - startY > 56) { closeDaySheet(); closeSheets2(); }
+    startY = null;
+  }, { passive: true });
+});
 function openActivity() {
   const seen = seenAt();
   $('#activityBody').innerHTML = state.activity.length ? state.activity.map(e => {
@@ -559,6 +602,7 @@ function openPlanner() {
   openSheet('#plannerSheet');
 }
 $('#plannerClose').onclick = closeSheets2;
+$('#upcomingClose').onclick = closeSheets2;
 $('#openPlannerPanel').onclick = () => { closePanel(); openPlanner(); };
 $('#openActivityPanel').onclick = () => { closePanel(); openActivity(); };
 

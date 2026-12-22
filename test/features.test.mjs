@@ -2,7 +2,8 @@ import assert from 'node:assert';
 import { baseShifts, parseKey, addDays, dayKey } from '../shifts.js';
 import {
   diffDayChanges, capActivity, unreadPartnerEntries, lastEditForDay,
-  upcomingBothOff, countdownLabel, bothWorkingStretch,
+  upcomingBothOff, upcomingClashes, clashStretches, nextClash, clashKind, isHardClash,
+  countdownLabel, bothWorkingStretch,
   leaveBalance, leaveUsedInYear, bridgeOpportunities, leaveWarnings,
   bothOffEffective
 } from '../features.js';
@@ -63,6 +64,45 @@ const stretch = bothWorkingStretch(stretchFn, from, 14, 5);
 assert.equal(stretch.length, 6);
 assert.equal(dayKey(stretch.start), '2026-12-24');
 assert.equal(bothWorkingStretch(noOverrides, from, 14, 5), null, 'no 5-day both-working stretch late Dec 2026');
+
+// --- Clash finder (both working; hard = opposite shifts) ---
+assert.equal(clashKind({ intel: 'night', pfizer: 'day' }), 'hard');
+assert.equal(clashKind({ intel: 'day', pfizer: 'night' }), 'hard');
+assert.equal(clashKind({ intel: 'night', pfizer: 'night' }), 'clash');
+assert.equal(clashKind({ intel: 'day', pfizer: 'off' }), null);
+assert.equal(clashKind({ intel: 'leave', pfizer: 'day' }), null, 'leave counts as off, no clash');
+assert.equal(isHardClash({ intel: 'overtime', pfizer: 'night' }), false);
+// Real Dec 2026: both working Wed 23 Dec (Intel night / Pfizer day = hard),
+// both off 25-26 Dec; next clash after that Mon 28 Dec (both nights).
+const nc = nextClash(noOverrides, from);
+assert.equal(dayKey(nc.date), '2026-12-23');
+assert.equal(nc.kind, 'hard');
+assert.equal(nc.stretch.length, 1);
+assert.equal(countdownLabel(from, nc.date), 'tomorrow');
+const clashList = upcomingClashes(noOverrides, from, 3);
+assert.deepEqual(clashList.map(c => dayKey(c.date)), ['2026-12-23', '2026-12-28', '2027-01-01']);
+assert.deepEqual(clashList.map(c => c.kind), ['hard', 'clash', 'hard']);
+// Leave override removes the clash
+const clashWithLeave = d => dayKey(d) === '2026-12-23'
+  ? { intel: 'leave', pfizer: 'day' } : baseShifts(d);
+assert.equal(dayKey(nextClash(clashWithLeave, from).date), '2026-12-28');
+// Stretches: synthetic ongoing 6-day hard stretch reports true start/length
+const ongoingFn = d => {
+  const k = dayKey(d);
+  return k >= '2026-12-20' && k <= '2026-12-25'
+    ? { intel: 'day', pfizer: 'night' } : { intel: 'off', pfizer: 'off' };
+};
+const ongoing = clashStretches(ongoingFn, from, 2);
+assert.equal(ongoing.length, 1);
+assert.equal(dayKey(ongoing[0].start), '2026-12-20');
+assert.equal(ongoing[0].length, 6);
+assert.equal(ongoing[0].hardDays, 6);
+assert.equal(dayKey(nextClash(ongoingFn, from).date), '2026-12-22', 'today counts as next clash');
+// Past stretches never consume the count (regression: Dec 2026 has earlier clashes)
+assert.equal(dayKey(clashStretches(noOverrides, from, 1)[0].start), '2026-12-23');
+// Ordering contract for the overlay: clashes section precedes both-off
+// (verified in DOM by screenshot harness); both lists are chronological.
+assert.ok(clashList[0].date < clashList[1].date && clashList[1].date < clashList[2].date);
 
 // --- Leave balance maths ---
 const overrides = {

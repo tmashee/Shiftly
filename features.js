@@ -1,5 +1,6 @@
-// Shared-calendar features for Shiftly: activity diffing, both-off finder,
-// leave balances and bridge-day opportunities. Pure logic (no DOM/Firebase)
+// Shared-calendar features for Shiftly: activity diffing, clash finder
+// (both-working days first), both-off finder, leave balances and
+// bridge-day opportunities. Pure logic (no DOM/Firebase)
 // so it can be unit-tested in Node. `shiftsFn(date)` must return the
 // effective shifts { intel, pfizer } including overrides/leave.
 import { DAY, NIGHT, OFF, addDays, dayKey, diffDays } from './shifts.js';
@@ -92,6 +93,53 @@ export function bothWorkingStretch(shiftsFn, from, windowDays = 14, threshold = 
   }
   if (best && best.length >= threshold && diffDays(from, best.start) < windowDays) return best;
   return null;
+}
+
+// ---------- Clash finder (both working) ----------
+// A clash day is a both-working day. A HARD clash is opposite shifts
+// (one on days, one on nights) — barely any awake time together.
+export const isHardClash = s =>
+  (s.intel === DAY && s.pfizer === NIGHT) || (s.intel === NIGHT && s.pfizer === DAY);
+export const clashKind = s => !bothWorkingEffective(s) ? null : isHardClash(s) ? 'hard' : 'clash';
+
+export function upcomingClashes(shiftsFn, from, count = 8, horizonDays = 370) {
+  const out = [];
+  for (let i = 0; i < horizonDays && out.length < count; i++) {
+    const d = addDays(from, i);
+    const s = shiftsFn(d);
+    const kind = clashKind(s);
+    if (kind) out.push({ date: d, kind, intel: s.intel, pfizer: s.pfizer });
+  }
+  return out;
+}
+
+// Runs of consecutive clash days. Scans back a fortnight so a stretch
+// already under way reports its true start/length; only stretches that
+// end today or later are returned, soonest first.
+export function clashStretches(shiftsFn, from, count = 4, horizonDays = 180) {
+  const runs = [];
+  let run = null;
+  for (let i = -14; i < horizonDays; i++) {
+    const d = addDays(from, i);
+    const kind = clashKind(shiftsFn(d));
+    if (kind) {
+      if (!run) run = { start: d, end: d, length: 0, hardDays: 0 };
+      run.end = d; run.length++;
+      if (kind === 'hard') run.hardDays++;
+    } else if (run) { runs.push(run); run = null; }
+    // Only stretches ending today or later count towards `count`.
+    if (!run && runs.filter(r => diffDays(from, r.end) >= 0).length >= count) break;
+  }
+  if (run) runs.push(run);
+  return runs.filter(r => diffDays(from, r.end) >= 0).slice(0, count);
+}
+
+// Next clash day (today counts) with the stretch it belongs to.
+export function nextClash(shiftsFn, from, horizonDays = 370) {
+  const first = upcomingClashes(shiftsFn, from, 1, horizonDays)[0];
+  if (!first) return null;
+  const stretch = clashStretches(shiftsFn, from, 1, horizonDays)[0] || null;
+  return { ...first, stretch };
 }
 
 // ---------- Leave planner ----------
