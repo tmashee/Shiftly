@@ -46,7 +46,8 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .avatar-sync-dot{position:absolute;right:4px;bottom:4px;box-shadow:0 0 0 2px #000,0 0 0 3px rgba(255,255,255,.18)}
 .sync-dot.is-synced{background:var(--green)}
 .sync-dot.is-syncing{background:var(--amber);animation:syncPulse 1.1s ease-in-out infinite}
-.sync-dot.is-blocked{background:var(--red)}
+.sync-dot.is-blocked,.sync-dot.is-offline{background:var(--amber)}
+.sync-dot.is-signed-out{background:var(--faint)}
 @keyframes syncPulse{0%,100%{opacity:1}50%{opacity:.35}}
 
 .screen{padding:4px 14px calc(104px + env(safe-area-inset-bottom));
@@ -66,7 +67,11 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .hero-shift{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:13px;min-height:44px;
   background:rgba(255,255,255,.07);border:1px solid var(--border);text-align:left;width:100%}
 .hero-shift:active{background:rgba(255,255,255,.12)}
-.hero-shift b{display:block;font-size:13px;letter-spacing:.02em}
+.hero-shift-text{flex:1;min-width:0}
+.hero-eye{flex:none;display:grid;place-items:center;color:var(--muted)}
+.hero-eye svg{width:19px;height:19px;display:block}
+.hero-shift.is-person-hidden .hero-eye{color:var(--faint)}
+.hero-shift b{display:block;font-size:13px;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hero-shift span{display:block;font-size:12px;color:var(--muted);font-weight:600}
 .hero-shift.day{box-shadow:inset 3px 0 0 var(--day)}
 .hero-shift.night{box-shadow:inset 3px 0 0 var(--night)}
@@ -189,14 +194,16 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 .nav.active{background:linear-gradient(145deg,#3563e0,#1d4bb8);color:#fff;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
 
-/* Bottom sheets — frosted glass matching the bottom menu / account
-   panel (~32% opacity, strong blur + saturate, subtle border). */
-.sheet-scrim{position:fixed;z-index:30;inset:0;background:rgba(0,0,0,.32)}
+/* Bottom sheets — frosted glass like the bottom menu / account panel,
+   but far more opaque (~78%) with a dimming scrim: at menu-level
+   transparency the calendar text bled through and collided with the
+   sheet text. The menu/panel stay light; sheets must be legible. */
+.sheet-scrim{position:fixed;z-index:30;inset:0;background:rgba(0,0,0,.55)}
 .day-sheet{position:fixed;z-index:40;left:0;right:0;bottom:0;max-width:620px;
-  max-height:88dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  max-height:88dvh;display:flex;flex-direction:column;
   overscroll-behavior:contain;margin:auto;
-  padding:10px 20px calc(24px + env(safe-area-inset-bottom));
-  border-radius:28px 28px 0 0;background:rgba(28,28,30,.32);
+  padding:10px 0 0;
+  border-radius:28px 28px 0 0;background:rgba(28,28,30,.78);
   border-top:1px solid rgba(255,255,255,.18);
   backdrop-filter:blur(34px) saturate(220%);-webkit-backdrop-filter:blur(34px) saturate(220%);
   box-shadow:0 -16px 48px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08);
@@ -204,8 +211,9 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 @keyframes sheetUp{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
 .sheet-handle{width:38px;height:5px;margin:3px auto 16px;border-radius:5px;background:rgba(255,255,255,.45);
   padding:10px 40px;background-clip:content-box;touch-action:none}
-.sheet-topline{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.sheet-body{display:grid;gap:11px;margin-top:13px}
+.sheet-topline{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 20px;flex:none}
+.sheet-body{display:grid;gap:11px;margin-top:13px;padding:0 20px calc(20px + env(safe-area-inset-bottom));
+  overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;min-height:0;align-content:start}
 .sheet-status{margin:0;color:#d1d1d6;font-size:13px;font-weight:600}
 .sheet-row{padding:11px 13px;border-radius:16px;background:rgba(255,255,255,.08);
   border:1px solid rgba(255,255,255,.08)}
@@ -234,7 +242,10 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
   width:100%;min-height:46px;padding:10px 12px;border:1px solid rgba(255,255,255,.14);
   border-radius:12px;background:rgba(0,0,0,.32);color:var(--text);font-family:inherit}
 .note-fields textarea{min-height:0;resize:vertical}
-.sheet-actions{display:grid;gap:9px}
+.sheet-actions{display:grid;gap:9px;position:sticky;bottom:calc(-20px - env(safe-area-inset-bottom));
+  margin:2px -20px calc(-20px - env(safe-area-inset-bottom));padding:12px 20px calc(14px + env(safe-area-inset-bottom));
+  background:rgba(28,28,30,.94);border-top:1px solid rgba(255,255,255,.12);
+  backdrop-filter:blur(24px) saturate(200%);-webkit-backdrop-filter:blur(24px) saturate(200%)}
 .save-button{min-height:52px;border:0;border-radius:15px;background:var(--accent);
   color:#fff;font-size:16px;font-weight:800}
 .save-button:active{background:var(--accent-2)}

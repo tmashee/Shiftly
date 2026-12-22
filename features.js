@@ -244,6 +244,32 @@ export function togglePerson(hidden, who) {
 }
 export const isPersonHidden = (hidden, who) => normalizeHiddenPeople(hidden)[who] === true;
 
+// The both-working gold wash reflects visible people only: if either
+// person is hidden via the hero toggle, no wash (they are not part of
+// the visible picture, so a "clash" highlight would mislead).
+export function showBothWorkingWash(shifts, hidden) {
+  const h = normalizeHiddenPeople(hidden);
+  return bothWorkingEffective(shifts) && !h.intel && !h.pfizer;
+}
+
+// ---------- Calendar name normalisation ----------
+// The previous Shiftly app stored short calendar names ("Int"/"Pfi")
+// in settings (localStorage and the shared Firestore doc). Those are
+// legacy defaults, not names the user chose, so upgrade them to the
+// full names on every load/merge. Genuinely custom names are kept.
+export const DEFAULT_CALENDAR_NAMES = { intelName: 'Intel', pfizerName: 'Pfizer' };
+const LEGACY_CALENDAR_NAMES = { intelName: 'Int', pfizerName: 'Pfi' };
+export function normalizeCalendarNames(settings) {
+  const out = { ...(settings && typeof settings === 'object' ? settings : {}) };
+  for (const key of Object.keys(DEFAULT_CALENDAR_NAMES)) {
+    const value = typeof out[key] === 'string' ? out[key].trim() : '';
+    out[key] = !value || value === LEGACY_CALENDAR_NAMES[key]
+      ? DEFAULT_CALENDAR_NAMES[key]
+      : value;
+  }
+  return out;
+}
+
 // Event time is optional and entered as free text (placeholder inside
 // the field). Normalise recognisable times to 24h "HH:MM"; keep other
 // text as typed; empty stays empty.
