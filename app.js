@@ -1,9 +1,10 @@
-import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=13';
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=14';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
   leaveBalance, bridgeOpportunities,
   leaveWarnings, bothOffEffective, bothWorkingEffective,
-  normalizeHiddenPeople, togglePerson, isPersonHidden, normalizeEventTime } from './features.js?v=13';
+  normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
+  normalizeCalendarNames, normalizeEventTime } from './features.js?v=14';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
@@ -51,7 +52,7 @@ const state = {
   selected: today(),
   // settings kept compatible with the previous Shiftly app; unknown fields
   // from the synced document are preserved, never dropped.
-  settings: { intelName: 'Intel', pfizerName: 'Pfizer', leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') },
+  settings: normalizeCalendarNames({ leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') }),
   overrides: readStoredObject('shiftly-overrides'),
   notes: readStoredObject('shiftly-notes'),
   activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })(),
@@ -64,8 +65,6 @@ if (!deviceId) { deviceId = 'device-' + Math.random().toString(36).slice(2, 10);
 const myId = () => currentUserId || deviceId;
 const myLabel = () => (currentUserLabel && currentUserLabel !== 'Anonymous device') ? currentUserLabel : 'You (this device)';
 const names = () => ({ intel: state.settings.intelName, pfizer: state.settings.pfizerName });
-if (!state.settings.intelName || state.settings.intelName === 'Int') state.settings.intelName = 'Intel';
-if (!state.settings.pfizerName || state.settings.pfizerName === 'Pfi') state.settings.pfizerName = 'Pfizer';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -99,22 +98,36 @@ function updateBell() {
 }
 
 // ---------- Firebase sync (same shared/schedule document as before) ----------
-function setSyncStatus(text, cls = '') {
+// One source of truth for sync wording + dot, so the panel can never
+// say "Not signed in" and "Synced" at the same time:
+//   signed out            -> grey  "Not signed in — on-device only"
+//   signed in + live      -> green "Synced"
+//   signed in + saving    -> amber "Syncing…"
+//   signed in + offline   -> amber "Offline — changes saved on device"
+const syncState = { signedIn: false, listenerLive: false, saving: false, offline: false };
+function renderSyncStatus() {
+  let text, dotCls;
+  if (!syncState.signedIn) { text = 'Not signed in — on-device only'; dotCls = 'is-signed-out'; }
+  else if (syncState.offline || !navigator.onLine) { text = 'Offline — changes saved on device'; dotCls = 'is-offline'; }
+  else if (syncState.saving || !syncState.listenerLive) { text = 'Syncing…'; dotCls = 'is-syncing'; }
+  else { text = 'Synced'; dotCls = 'is-synced'; }
   $('#syncStatus').textContent = text;
-  const dotCls = cls === 'synced' ? 'is-synced' : cls === 'saving' ? 'is-syncing' : cls === 'offline' ? 'is-blocked' : '';
   for (const id of ['#avatarSyncDot', '#panelSyncDot']) $(id).className = `sync-dot ${id === '#avatarSyncDot' ? 'avatar-sync-dot ' : ''}${dotCls}`;
 }
+window.addEventListener('online', renderSyncStatus);
+window.addEventListener('offline', renderSyncStatus);
 function saveCloudState() {
   persistLocal();
-  if (!cloudReady || !cloudDocument) return;
-  setSyncStatus('Saving', 'saving');
+  // Signed out (or sync not ready): on-device only, nothing to upload.
+  if (!syncState.signedIn || !cloudReady || !cloudDocument) { renderSyncStatus(); return; }
+  syncState.saving = true; renderSyncStatus();
   const updatedAt = new Date().toISOString();
   lastLocalUpdateAt = Date.parse(updatedAt);
   const payload = { settings: state.settings, overrides: state.overrides, notes: state.notes, activity: state.activity, syncMeta: { updatedAt, updatedBy: currentUserId || 'unknown', updatedByLabel: currentUserLabel } };
   cloudWriteQueue = cloudWriteQueue.then(() => fb.setDoc(cloudDocument, payload))
-    .then(() => setSyncStatus('Synced', 'synced'))
+    .then(() => { syncState.saving = false; syncState.offline = false; renderSyncStatus(); })
     .catch(error => {
-      setSyncStatus(error.code === 'permission-denied' ? 'Sign in to sync' : 'Offline', 'offline');
+      syncState.saving = false; syncState.offline = true; renderSyncStatus();
       if (error.code === 'permission-denied') $('#authStatus').textContent = 'Google sign-in is required to save changes. Changes are kept on this device.';
       console.error('Unable to sync Shiftly data.', error);
     });
@@ -122,7 +135,7 @@ function saveCloudState() {
 function applyCloudData(data) {
   const remoteAt = data.syncMeta ? Date.parse(data.syncMeta.updatedAt) : 0;
   if (remoteAt && remoteAt < lastLocalUpdateAt) return;
-  if (data.settings && typeof data.settings === 'object') state.settings = { ...state.settings, ...data.settings };
+  if (data.settings && typeof data.settings === 'object') state.settings = normalizeCalendarNames({ ...state.settings, ...data.settings });
   if (data.overrides && typeof data.overrides === 'object') state.overrides = data.overrides;
   if (data.notes && typeof data.notes === 'object') state.notes = data.notes;
   if (Array.isArray(data.activity)) {
@@ -149,19 +162,20 @@ function listenForCloudState() {
   if (stopCloudListener) stopCloudListener();
   stopCloudListener = fb.onSnapshot(cloudDocument, snapshot => {
     cloudReady = true;
-    setSyncStatus('Synced', 'synced');
+    syncState.listenerLive = true; syncState.offline = false; renderSyncStatus();
     if (snapshot.exists()) applyCloudData(snapshot.data());
-    else if (firebaseAuth.currentUser?.isAnonymous) setSyncStatus('Sign in to sync', 'offline');
-    else saveCloudState();
+    else if (syncState.signedIn) saveCloudState();
   }, error => {
     cloudReady = false;
-    setSyncStatus(error.code === 'permission-denied' ? 'Sign in to sync' : 'Offline', 'offline');
+    syncState.listenerLive = false; syncState.offline = true; renderSyncStatus();
     console.error('Unable to listen for Shiftly updates.', error);
   });
 }
 const PERSON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>';
 function updateAuthStatus(user) {
   const anonymous = !user || user.isAnonymous;
+  syncState.signedIn = !anonymous;
+  renderSyncStatus();
   const identity = user?.displayName || user?.email || 'Google account';
   const initial = (identity.trim()[0] || 'G').toUpperCase();
   for (const id of ['#headerAvatar', '#panelAvatar']) {
@@ -196,7 +210,7 @@ async function initializeCloudSync() {
     cloudDocument = fb.doc(firestore, 'shared', 'schedule');
     listenForCloudState();
   } catch (error) {
-    setSyncStatus('Offline', 'offline');
+    syncState.offline = true; renderSyncStatus();
     $('#authStatus').textContent = 'Cloud sync unavailable — working offline on this device.';
     console.error('Shiftly cloud sync is unavailable.', error);
   }
@@ -235,7 +249,7 @@ async function signOutUser() {
   currentUserId = null; currentUserLabel = 'Anonymous device'; cloudReady = false;
   if (stopCloudListener) stopCloudListener();
   updateAuthStatus({ isAnonymous: true });
-  setSyncStatus('Loading', 'saving');
+  syncState.listenerLive = false; renderSyncStatus();
   const credential = await fb.signInAnonymously(firebaseAuth);
   currentUserId = credential.user.uid;
   cloudDocument = fb.doc(firestore, 'shared', 'schedule');
@@ -258,7 +272,7 @@ function statusText(shifts) {
 function cellHtml(date, otherMonth) {
   const key = dayKey(date);
   const shifts = shiftsFor(date);
-  const classes = ['cell', otherMonth ? 'other' : '', bothWorking(shifts) ? 'both' : '',
+  const classes = ['cell', otherMonth ? 'other' : '', showBothWorkingWash(shifts, state.hiddenPeople) ? 'both' : '',
     key === dayKey(today()) ? 'today' : '', key === dayKey(state.selected) ? 'selected' : ''].join(' ');
   return `<button type="button" class="${classes}" data-date="${key}"
     aria-label="${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}: Intel ${label(shifts.intel)}, Pfizer ${label(shifts.pfizer)}">
@@ -280,7 +294,7 @@ function dayRowHtml(date, whenHtml) {
   const shifts = shiftsFor(date);
   const tag = bothWorking(shifts) ? '<span class="tag">Both working</span>'
     : bothOff(shifts) ? '<span class="tag off-tag">Both off</span>' : '';
-  return `<button type="button" class="day-row ${bothWorking(shifts) ? 'both' : ''} ${key === dayKey(today()) ? 'today' : ''} ${key === dayKey(state.selected) ? 'selected' : ''}" data-date="${key}">
+  return `<button type="button" class="day-row ${showBothWorkingWash(shifts, state.hiddenPeople) ? 'both' : ''} ${key === dayKey(today()) ? 'today' : ''} ${key === dayKey(state.selected) ? 'selected' : ''}" data-date="${key}">
     <span class="when">${whenHtml}</span>${badges(shifts)}
     <span class="what"><span class="${isPersonHidden(state.hiddenPeople, 'intel') ? 'person-hidden' : ''}">${label(shifts.intel)}</span> / <span class="${isPersonHidden(state.hiddenPeople, 'pfizer') ? 'person-hidden' : ''}">${label(shifts.pfizer)}</span></span>
     ${state.notes[key] ? '<span class="note-dot"></span>' : ''}${tag}</button>`;
@@ -308,6 +322,8 @@ function renderDayView() {
     `<b>${fmt(date, { weekday: 'long' })}</b><span>${fmt(date, { day: 'numeric', month: 'long', year: 'numeric' })}</span>`) + '</div>';
 }
 
+const EYE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-2.7 3.2M6.6 7.6A16.9 16.9 0 0 0 2.5 12S6 18 12 18c1.5 0 2.9-.4 4.1-1"/></svg>';
 function renderHero() {
   const date = state.selected;
   const key = dayKey(date);
@@ -342,7 +358,7 @@ function renderHero() {
         const hidden = isPersonHidden(state.hiddenPeople, who);
         return `<button type="button" class="hero-shift ${shifts[who]}${hidden ? ' is-person-hidden' : ''}" data-toggle-person="${who}"
         aria-pressed="${!hidden}" aria-label="${hidden ? 'Show' : 'Hide'} ${esc(state.settings[who + 'Name'])} shifts on the calendar">
-        ${badge(letter, who, shifts[who])}<span><b>${esc(state.settings[who + 'Name'])}</b><span>${hidden ? 'Hidden — tap to show' : `${label(shifts[who])}${override[who] ? ' · edited' : ''}`}</span></span>
+        ${badge(letter, who, shifts[who])}<span class="hero-shift-text"><b>${esc(state.settings[who + 'Name'])}</b><span>${hidden ? 'Hidden — tap to show' : `${label(shifts[who])}${override[who] ? ' · edited' : ''}`}</span></span><span class="hero-eye" aria-hidden="true">${hidden ? EYE_OFF_SVG : EYE_SVG}</span>
       </button>`;
       }).join('')}
     </div>
@@ -549,8 +565,8 @@ $('#panelClose').onclick = closePanel;
 $('#panelShade').onclick = closePanel;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); closeDaySheet(); closeSheets2(); } });
 $('#saveNames').onclick = () => {
-  state.settings.intelName = $('#intelNameInput').value.trim() || 'Intel';
-  state.settings.pfizerName = $('#pfizerNameInput').value.trim() || 'Pfizer';
+  state.settings = normalizeCalendarNames({ ...state.settings,
+    intelName: $('#intelNameInput').value, pfizerName: $('#pfizerNameInput').value });
   const li = parseInt($('#leaveIntelInput').value, 10), lp = parseInt($('#leavePfizerInput').value, 10);
   if (Number.isFinite(li) && li >= 0) state.settings.leaveAllowanceIntel = li;
   if (Number.isFinite(lp) && lp >= 0) state.settings.leaveAllowancePfizer = lp;

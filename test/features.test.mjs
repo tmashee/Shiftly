@@ -5,7 +5,8 @@ import {
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, clashKind, isHardClash,
   countdownLabel, bothWorkingStretch,
   leaveBalance, leaveUsedInYear, bridgeOpportunities, leaveWarnings,
-  bothOffEffective, normalizeHiddenPeople, togglePerson, isPersonHidden, normalizeEventTime
+  bothOffEffective, normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
+  normalizeCalendarNames, normalizeEventTime
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -176,5 +177,29 @@ assert.equal(normalizeEventTime('12:15pm'), '12:15');
 assert.equal(normalizeEventTime('18.45'), '18:45');
 assert.equal(normalizeEventTime('25:00'), '25:00'); // unrecognisable: kept as typed
 assert.equal(normalizeEventTime('after lunch'), 'after lunch');
+
+// --- Calendar name normalisation (legacy Int/Pfi from the old app) ---
+assert.deepEqual(normalizeCalendarNames({ intelName: 'Int', pfizerName: 'Pfi' }),
+  { intelName: 'Intel', pfizerName: 'Pfizer' });
+assert.deepEqual(normalizeCalendarNames({}), { intelName: 'Intel', pfizerName: 'Pfizer' });
+assert.deepEqual(normalizeCalendarNames(null), { intelName: 'Intel', pfizerName: 'Pfizer' });
+assert.deepEqual(normalizeCalendarNames({ intelName: '  ', pfizerName: 42 }),
+  { intelName: 'Intel', pfizerName: 'Pfizer' });
+// Custom names the user actually chose are kept (trimmed); other
+// settings fields pass through untouched.
+assert.deepEqual(
+  normalizeCalendarNames({ intelName: ' Dad ', pfizerName: 'Mum', leaveAllowanceIntel: 20 }),
+  { intelName: 'Dad', pfizerName: 'Mum', leaveAllowanceIntel: 20 });
+const legacySettings = { intelName: 'Int', pfizerName: 'Pfi' };
+normalizeCalendarNames(legacySettings);
+assert.deepEqual(legacySettings, { intelName: 'Int', pfizerName: 'Pfi' }); // pure, no mutation
+
+// --- Both-working wash reflects visible people only ---
+const clashDay = { intel: 'night', pfizer: 'day' };
+assert.equal(showBothWorkingWash(clashDay, { intel: false, pfizer: false }), true);
+assert.equal(showBothWorkingWash(clashDay, { intel: true, pfizer: false }), false);
+assert.equal(showBothWorkingWash(clashDay, { intel: false, pfizer: true }), false);
+assert.equal(showBothWorkingWash({ intel: 'off', pfizer: 'day' }, null), false);
+assert.equal(showBothWorkingWash({ intel: 'leave', pfizer: 'day' }, null), false);
 
 console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');
