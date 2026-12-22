@@ -1,10 +1,11 @@
-import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=15';
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=16';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
   leaveBalance, bridgeOpportunities,
   leaveWarnings, bothOffEffective, bothWorkingEffective,
   normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
-  normalizeCalendarNames, normalizeEventTime } from './features.js?v=15';
+  normalizeCalendarNames, normalizeEventTime,
+  shouldFallbackToRedirect, authErrorMessage, syncStatusText } from './features.js?v=16';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
@@ -101,19 +102,30 @@ function updateBell() {
 // One source of truth for sync wording + dot, so the panel can never
 // say "Not signed in" and "Synced" at the same time:
 //   signed out            -> grey  "Not signed in — on-device only"
-//   signed in + live      -> green "Synced"
-//   signed in + saving    -> amber "Syncing…"
-//   signed in + offline   -> amber "Offline — changes saved on device"
-const syncState = { signedIn: false, listenerLive: false, saving: false, offline: false };
+//   signed in + live      -> green "Signed in · Synced HH:MM"
+//   signed in + saving    -> amber "Signed in · Syncing…"
+//   signed in + offline   -> amber "Signed in · Offline — …"
+// The dot is green only when signed in AND the listener is live.
+const syncState = { signedIn: false, listenerLive: false, saving: false, offline: false, lastSyncedAt: null };
 function renderSyncStatus() {
-  let text, dotCls;
-  if (!syncState.signedIn) { text = 'Not signed in — on-device only'; dotCls = 'is-signed-out'; }
-  else if (syncState.offline || !navigator.onLine) { text = 'Offline — changes saved on device'; dotCls = 'is-offline'; }
-  else if (syncState.saving || !syncState.listenerLive) { text = 'Syncing…'; dotCls = 'is-syncing'; }
-  else { text = 'Synced'; dotCls = 'is-synced'; }
-  $('#syncStatus').textContent = text;
+  const offline = syncState.offline || !navigator.onLine;
+  let dotCls;
+  if (!syncState.signedIn) dotCls = 'is-signed-out';
+  else if (offline) dotCls = 'is-offline';
+  else if (syncState.saving || !syncState.listenerLive) dotCls = 'is-syncing';
+  else dotCls = 'is-synced';
+  $('#syncStatus').textContent = syncStatusText({ ...syncState, offline });
   for (const id of ['#avatarSyncDot', '#panelSyncDot']) $(id).className = `sync-dot ${id === '#avatarSyncDot' ? 'avatar-sync-dot ' : ''}${dotCls}`;
 }
+// Sign-in errors are shown inline in the account panel with the real
+// Firebase error code — never a generic alert.
+function showAuthError(error) {
+  const el = $('#authStatus');
+  el.textContent = authErrorMessage(error?.code, location.hostname);
+  el.classList.add('is-error');
+  console.error('Google sign-in failed.', error);
+}
+function clearAuthError() { $('#authStatus').classList.remove('is-error'); }
 window.addEventListener('online', renderSyncStatus);
 window.addEventListener('offline', renderSyncStatus);
 function saveCloudState() {
@@ -125,7 +137,7 @@ function saveCloudState() {
   lastLocalUpdateAt = Date.parse(updatedAt);
   const payload = { settings: state.settings, overrides: state.overrides, notes: state.notes, activity: state.activity, syncMeta: { updatedAt, updatedBy: currentUserId || 'unknown', updatedByLabel: currentUserLabel } };
   cloudWriteQueue = cloudWriteQueue.then(() => fb.setDoc(cloudDocument, payload))
-    .then(() => { syncState.saving = false; syncState.offline = false; renderSyncStatus(); })
+    .then(() => { syncState.saving = false; syncState.offline = false; syncState.lastSyncedAt = Date.now(); renderSyncStatus(); })
     .catch(error => {
       syncState.saving = false; syncState.offline = true; renderSyncStatus();
       if (error.code === 'permission-denied') $('#authStatus').textContent = 'Google sign-in is required to save changes. Changes are kept on this device.';
@@ -162,7 +174,9 @@ function listenForCloudState() {
   if (stopCloudListener) stopCloudListener();
   stopCloudListener = fb.onSnapshot(cloudDocument, snapshot => {
     cloudReady = true;
-    syncState.listenerLive = true; syncState.offline = false; renderSyncStatus();
+    syncState.listenerLive = true; syncState.offline = false;
+    if (syncState.signedIn) syncState.lastSyncedAt = Date.now();
+    renderSyncStatus();
     if (snapshot.exists()) applyCloudData(snapshot.data());
     else if (syncState.signedIn) saveCloudState();
   }, error => {
@@ -185,7 +199,8 @@ function updateAuthStatus(user) {
   }
   $('#panelName').textContent = anonymous ? 'Not signed in' : identity;
   $('#panelEmail').textContent = anonymous ? 'Sign in to sync changes' : (user.email || 'Google account');
-  $('#authStatus').textContent = anonymous ? 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.' : `Signed in as ${identity}. Changes sync to the shared calendar.`;
+  clearAuthError();
+  $('#authStatus').textContent = anonymous ? 'Sign in with Google to sync the shared calendar. Until then, changes stay on this device.' : `Signed in as ${identity}${user.email && user.email !== identity ? ` (${user.email})` : ''}. Changes sync to the shared calendar.`;
   $('#googleSignIn').classList.toggle('is-hidden', !anonymous);
   $('#signOutButton').classList.toggle('is-hidden', anonymous);
 }
@@ -202,13 +217,33 @@ async function initializeCloudSync() {
     firebaseAuth = authMod.getAuth(firebaseApp);
     firestore = fsMod.getFirestore(firebaseApp);
     await fb.setPersistence(firebaseAuth, fb.browserLocalPersistence);
+    // Complete a redirect sign-in if we are returning from Google
+    // (the iOS fallback when popups are blocked/unsupported).
+    let redirectError = null;
+    try {
+      const redirectResult = await fb.getRedirectResult(firebaseAuth);
+      if (redirectResult?.user) sessionStorage.removeItem('shiftly-redirect-retry');
+    } catch (error) {
+      // The Google account already exists as its own user (the
+      // anonymous link failed): retry once as a plain redirect
+      // sign-in, guarded so it can never loop.
+      if ((error.code === 'auth/credential-already-in-use' || error.code === 'auth/provider-already-linked')
+        && !sessionStorage.getItem('shiftly-redirect-retry')) {
+        sessionStorage.setItem('shiftly-redirect-retry', '1');
+        await fb.signInWithRedirect(firebaseAuth, new fb.GoogleAuthProvider());
+        return; // page is navigating to Google
+      }
+      redirectError = error;
+    }
     await firebaseAuth.authStateReady();
     const credential = firebaseAuth.currentUser ? { user: firebaseAuth.currentUser } : await fb.signInAnonymously(firebaseAuth);
     currentUserId = credential.user.uid;
     currentUserLabel = credential.user.displayName || credential.user.email || 'Anonymous device';
     updateAuthStatus(credential.user);
+    if (redirectError) showAuthError(redirectError);
     cloudDocument = fb.doc(firestore, 'shared', 'schedule');
     listenForCloudState();
+    if (!credential.user.isAnonymous) saveCloudState();
   } catch (error) {
     syncState.offline = true; renderSyncStatus();
     $('#authStatus').textContent = 'Cloud sync unavailable — working offline on this device.';
@@ -216,31 +251,62 @@ async function initializeCloudSync() {
   }
 }
 async function signInWithGoogle() {
-  if (!fb) { alert('Cloud sync is still loading or unavailable offline.'); return; }
-  try {
-    const user = firebaseAuth.currentUser;
-    const result = user?.isAnonymous ? await fb.linkWithPopup(user, new fb.GoogleAuthProvider()) : await fb.signInWithPopup(firebaseAuth, new fb.GoogleAuthProvider());
-    currentUserId = result.user.uid;
-    currentUserLabel = result.user.displayName || result.user.email || 'Google account';
-    updateAuthStatus(result.user);
+  const button = $('#googleSignIn');
+  if (!fb) {
+    $('#authStatus').textContent = 'Cloud sync is still loading or unavailable offline — check your connection and try again in a moment.';
+    $('#authStatus').classList.add('is-error');
+    return;
+  }
+  clearAuthError();
+  button.disabled = true;
+  button.textContent = 'Opening Google…';
+  const provider = () => new fb.GoogleAuthProvider();
+  const finish = user => {
+    currentUserId = user.uid;
+    currentUserLabel = user.displayName || user.email || 'Google account';
+    updateAuthStatus(user);
     if (!cloudDocument) cloudDocument = fb.doc(firestore, 'shared', 'schedule');
     cloudReady = true;
     listenForCloudState();
     saveCloudState();
+  };
+  // Redirect fallback for iOS popup failures. Link the anonymous
+  // account when there is one; plain sign-in otherwise (or when the
+  // Google account already exists as its own user).
+  const redirect = async plain => {
+    $('#authStatus').textContent = 'Redirecting to Google to finish sign-in…';
+    const user = firebaseAuth.currentUser;
+    if (!plain && user?.isAnonymous) await fb.linkWithRedirect(user, provider());
+    else await fb.signInWithRedirect(firebaseAuth, provider());
+  };
+  try {
+    const user = firebaseAuth.currentUser;
+    const result = user?.isAnonymous
+      ? await fb.linkWithPopup(user, provider())
+      : await fb.signInWithPopup(firebaseAuth, provider());
+    finish(result.user);
   } catch (error) {
-    if (error.code === 'auth/credential-already-in-use' || error.code === 'auth/provider-already-linked') {
-      try {
-        const result = await fb.signInWithPopup(firebaseAuth, new fb.GoogleAuthProvider());
-        currentUserId = result.user.uid;
-        currentUserLabel = result.user.displayName || result.user.email || 'Google account';
-        updateAuthStatus(result.user);
-        if (!cloudDocument) cloudDocument = fb.doc(firestore, 'shared', 'schedule');
-        cloudReady = true;
-        listenForCloudState();
-        return;
-      } catch (e) { console.error('Unable to sign in with Google.', e); }
+    try {
+      if (error.code === 'auth/credential-already-in-use' || error.code === 'auth/provider-already-linked') {
+        // Google account already exists: sign in to it directly.
+        try {
+          const result = await fb.signInWithPopup(firebaseAuth, provider());
+          finish(result.user);
+        } catch (retryError) {
+          if (shouldFallbackToRedirect(retryError.code)) await redirect(true);
+          else throw retryError;
+        }
+      } else if (shouldFallbackToRedirect(error.code)) {
+        await redirect(false);
+      } else {
+        throw error;
+      }
+    } catch (finalError) {
+      showAuthError(finalError);
     }
-    alert(error.code === 'auth/popup-closed-by-user' ? 'Google sign-in was cancelled.' : 'Google sign-in was unavailable. Enable Google in Firebase Authentication and check authorized domains.');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Continue with Google';
   }
 }
 
@@ -249,7 +315,7 @@ async function signOutUser() {
   currentUserId = null; currentUserLabel = 'Anonymous device'; cloudReady = false;
   if (stopCloudListener) stopCloudListener();
   updateAuthStatus({ isAnonymous: true });
-  syncState.listenerLive = false; renderSyncStatus();
+  syncState.listenerLive = false; syncState.lastSyncedAt = null; renderSyncStatus();
   const credential = await fb.signInAnonymously(firebaseAuth);
   currentUserId = credential.user.uid;
   cloudDocument = fb.doc(firestore, 'shared', 'schedule');

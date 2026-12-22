@@ -287,3 +287,50 @@ export function normalizeEventTime(value) {
   if (hour > 23) return text;
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
+
+// ---------- Sign-in robustness (pure helpers, unit-tested) ----------
+// Popup sign-in is unreliable on iOS (blocked/unsupported in some
+// contexts); these codes mean "try the redirect flow instead". A user
+// closing the popup themselves (auth/popup-closed-by-user) is a
+// cancellation, not a failure — never bounce them into a redirect.
+const REDIRECT_FALLBACK_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/operation-not-supported-in-this-environment',
+  'auth/internal-error'
+]);
+export const shouldFallbackToRedirect = code => REDIRECT_FALLBACK_CODES.has(code);
+
+// Friendly, actionable message for a Firebase Auth error, always with
+// the raw code so the exact failure is visible (no generic alerts).
+export function authErrorMessage(code, hostname) {
+  const host = hostname || 'this site';
+  const known = {
+    'auth/unauthorized-domain': `Sign-in failed (${code}) — add ${host} in Firebase Auth > Settings > Authorized domains.`,
+    'auth/popup-blocked': `Sign-in failed (${code}) — the browser blocked the Google popup. Allow popups for ${host}, or tap Continue with Google again to use the redirect flow.`,
+    'auth/popup-closed-by-user': `Sign-in cancelled (${code}) — the Google window was closed before finishing.`,
+    'auth/cancelled-popup-request': `Sign-in cancelled (${code}) — another sign-in attempt replaced this one.`,
+    'auth/network-request-failed': `Sign-in failed (${code}) — no connection to Google. Check your network and try again.`,
+    'auth/operation-not-allowed': `Sign-in failed (${code}) — Google sign-in is not enabled. Enable it in Firebase Auth > Sign-in method > Google.`,
+    'auth/credential-already-in-use': `Sign-in failed (${code}) — that Google account is already linked to another sign-in. Try again to sign in directly.`,
+    'auth/user-disabled': `Sign-in failed (${code}) — this account has been disabled in Firebase Auth.`,
+    'auth/too-many-requests': `Sign-in failed (${code}) — too many attempts. Wait a few minutes and try again.`
+  };
+  return known[code] || `Sign-in failed (${code || 'unknown error'}) — try again, and check Firebase Auth settings if it persists.`;
+}
+
+// One unmistakable sync line. Green dot only when signed in AND the
+// Firestore listener is live (enforced by the caller via dot class).
+export function syncStatusText({ signedIn, listenerLive, saving, offline, lastSyncedAt } = {}) {
+  if (!signedIn) return 'Not signed in — on-device only';
+  if (offline) return 'Signed in · Offline — changes saved on device';
+  if (saving || !listenerLive) return 'Signed in · Syncing…';
+  if (lastSyncedAt) {
+    const t = new Date(lastSyncedAt);
+    if (!Number.isNaN(t.getTime())) {
+      const hh = String(t.getHours()).padStart(2, '0');
+      const mm = String(t.getMinutes()).padStart(2, '0');
+      return `Signed in · Synced ${hh}:${mm}`;
+    }
+  }
+  return 'Signed in · Synced';
+}

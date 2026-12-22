@@ -60,6 +60,16 @@ The document contains schedule settings (including leave allowances and any FCM 
 
 The Firebase web configuration is necessarily visible to browsers. Protect the project with Firebase Authentication and Firestore Security Rules; do not put server credentials or service-account keys in this repository.
 
+### Sign-in troubleshooting
+
+The account panel always shows the exact state — "Not signed in — on-device only", "Signed in · Syncing…", or "Signed in · Synced HH:MM" — and any sign-in failure is shown inline with its Firebase error code. Common causes:
+
+- **`auth/unauthorized-domain`** — the site's hostname is not allowlisted. In the Firebase console go to **Authentication > Settings > Authorized domains** and add both the production hostname (e.g. `tmashee.github.io`) and `localhost` for local testing.
+- **`auth/operation-not-allowed`** — the Google provider is off. Enable **Authentication > Sign-in method > Google** (and **Anonymous**, which the app uses before sign-in).
+- **`auth/popup-blocked` / popup does nothing on iPhone** — iOS Safari and in-app browsers often block auth popups. The app automatically falls back to a full-page redirect to Google and completes sign-in on return; just tap **Continue with Google** again if the first attempt is blocked.
+- **`auth/network-request-failed`** — no connection to Google; check the network and retry.
+- **Installed to the iOS Home Screen** — sign in once in Safari first if the installed app keeps returning signed out, then open the Home Screen app and sign in there; iOS keeps web-app storage separate from Safari's. The sync line in the account panel tells you definitively whether that copy is signed in and synced.
+
 ## Data and offline behavior
 
 Schedule settings, date overrides, notes, calendar visibility, and theme preference are also stored in the browser's `localStorage`. This allows the UI to load immediately and preserves device preferences between visits.

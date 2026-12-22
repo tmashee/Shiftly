@@ -6,7 +6,8 @@ import {
   countdownLabel, bothWorkingStretch,
   leaveBalance, leaveUsedInYear, bridgeOpportunities, leaveWarnings,
   bothOffEffective, normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
-  normalizeCalendarNames, normalizeEventTime
+  normalizeCalendarNames, normalizeEventTime,
+  shouldFallbackToRedirect, authErrorMessage, syncStatusText
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -201,5 +202,37 @@ assert.equal(showBothWorkingWash(clashDay, { intel: true, pfizer: false }), fals
 assert.equal(showBothWorkingWash(clashDay, { intel: false, pfizer: true }), false);
 assert.equal(showBothWorkingWash({ intel: 'off', pfizer: 'day' }, null), false);
 assert.equal(showBothWorkingWash({ intel: 'leave', pfizer: 'day' }, null), false);
+
+// --- Sign-in robustness: redirect fallback, error mapping, sync text ---
+assert.equal(shouldFallbackToRedirect('auth/popup-blocked'), true);
+assert.equal(shouldFallbackToRedirect('auth/operation-not-supported-in-this-environment'), true);
+assert.equal(shouldFallbackToRedirect('auth/internal-error'), true);
+// User cancelling is not a failure: no redirect bounce.
+assert.equal(shouldFallbackToRedirect('auth/popup-closed-by-user'), false);
+assert.equal(shouldFallbackToRedirect('auth/unauthorized-domain'), false);
+assert.equal(shouldFallbackToRedirect(undefined), false);
+
+assert.match(authErrorMessage('auth/unauthorized-domain', 'tmashee.github.io'),
+  /auth\/unauthorized-domain.*add tmashee\.github\.io in Firebase Auth > Settings > Authorized domains/);
+assert.match(authErrorMessage('auth/operation-not-allowed', 'example.com'),
+  /Google sign-in is not enabled.*Sign-in method > Google/);
+assert.match(authErrorMessage('auth/network-request-failed', 'example.com'), /no connection to Google/);
+assert.match(authErrorMessage('auth/popup-blocked', 'example.com'), /blocked the Google popup/);
+assert.match(authErrorMessage('auth/popup-closed-by-user', 'example.com'), /cancelled/);
+assert.match(authErrorMessage('auth/something-new', 'example.com'), /auth\/something-new/);
+assert.match(authErrorMessage(undefined, 'example.com'), /unknown error/);
+
+assert.equal(syncStatusText({ signedIn: false, listenerLive: true }), 'Not signed in — on-device only');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: false }), 'Signed in · Syncing…');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, saving: true }), 'Signed in · Syncing…');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, offline: true }),
+  'Signed in · Offline — changes saved on device');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true }), 'Signed in · Synced');
+const syncedAt = new Date(2026, 11, 22, 3, 42).getTime();
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, lastSyncedAt: syncedAt }),
+  'Signed in · Synced 03:42');
+assert.equal(syncStatusText({ signedIn: true, listenerLive: true, lastSyncedAt: 'junk' }),
+  'Signed in · Synced');
+assert.equal(syncStatusText(), 'Not signed in — on-device only');
 
 console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');
