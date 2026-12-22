@@ -2,7 +2,7 @@
 
 Shiftly is a mobile-friendly shift calendar for Intel C shift and Pfizer Shift D. It keeps the previous Shiftly layout — header, selected-day hero card, month panel with Intel/Pfizer badges side by side in each day cell, bottom-sheet day editor — in Flow/iPlan dark polish (frosted-glass bottom menu, avatar account panel), optimised for iOS (no visible scrollbars, safe-area insets, 44px tap targets). Tap a date or the floating + button to add an event, note or shift override. Swipe the calendar to change month.
 
-Shift data: Intel is explicit day-by-day CWW calendar data (28 Dec 2025 – 1 Jan 2028, in `shifts.js`); Pfizer is the confirmed repeating 28-day pattern anchored 1 Jan 2027 — dates outside the photographed Jan–Jun 2027 roster card are pattern-based projections, not confirmed roster dates. Shift start/end times are not known and are not shown. One colour for day shifts (orange), one for nights (blue), I/P letter badges, faint gold wash on both-working days.
+Shift data: Intel is explicit day-by-day CWW calendar data (28 Dec 2025 – 1 Jan 2028, in `shifts.js`); Pfizer is the confirmed repeating 28-day pattern anchored 1 Jan 2027 — dates outside the photographed Jan–Jun 2027 roster card are pattern-based projections, not confirmed roster dates. Shift start/end times are not known and are not shown. Badge colours by status: day orange, night blue, overtime green, hospital rose, annual leave greyed out, and off days show no icon at all; I/P letter badges (1/2 signed out), faint gold wash on both-working days, and a white dot marks edited dates. Settings labels stay generic (Shift 1 / Shift 2) — the names themselves are the values in the text fields.
 
 It is a static web app: there is no build step or application server. The calendar runs in the browser and can be deployed to GitHub Pages or any other HTTPS static host.
 
@@ -18,7 +18,7 @@ It is a static web app: there is no build step or application server. The calend
 - Sign in with Google to sync (rules restrict the shared calendar to the two allowlisted accounts). Tap the Intel/Pfizer hero tile to show/hide that person's shifts.
 - Signed out, Shiftly shows a **generic calendar** (Shift 1 / Shift 2, badges 1/2) with editable repeating patterns in block notation (positive = on, negative = off, e.g. `2,-2,3,-2`; tap a block to switch Day/Night/Off, adjust lengths, add/remove blocks, set the start date, live preview). Generic data is stored only on the device in a separate profile — it is never written to Firestore and never overwrites the cached shared calendar. Signing in restores the real calendar exactly; signing out returns to the generic one.
 - Export/import: account panel buttons download a JSON backup of the full calendar state (names, overrides, events, leave allowances, activity) and restore it after validation and confirmation. Signed-in imports replace the shared calendar and sync; a shared backup imported while signed out is stored on-device only until sign-in.
-- Activity feed (bell icon): every edit records who changed what and when, stored in the shared document (latest 100); unread partner changes are badged and highlighted. Day sheet shows "Last edited by".
+- Activity feed (bell icon): every edit records who changed what and when, stored in the shared document (latest 10); unread partner changes are badged and highlighted. Day sheet shows "Last edited by".
 - Both-off finder: next day off together with countdown, upcoming list, and a warning for long both-working stretches.
 - Leave planner: per-person annual leave allowance/balance (editable in the account panel; marking Annual leave deducts), best bridge-day opportunities for the next 6 months, and clash/wasted-leave warnings.
 - Notifications: in-app toast + unread badge on partner edits; browser notifications (enable in the account panel) for partner edits, both-off tomorrow and leave warnings while the app is open or in a background tab.
@@ -52,7 +52,7 @@ The app uses one shared Firestore document:
 shared/schedule
 ```
 
-The document contains schedule settings (including leave allowances and any FCM tokens), date overrides, notes, the activity feed (latest 100 entries), and sync metadata. Firestore listeners make updates from another signed-in device appear automatically.
+The document contains schedule settings (including leave allowances and any FCM tokens), date overrides, notes, the activity feed (latest 10 entries), and sync metadata. Firestore listeners make updates from another signed-in device appear automatically.
 
 ### Access model
 

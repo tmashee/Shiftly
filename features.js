@@ -5,7 +5,7 @@
 // effective shifts { intel, pfizer } including overrides/leave.
 import { DAY, NIGHT, OFF, addDays, dayKey, diffDays } from './shifts.js';
 
-export const ACTIVITY_CAP = 100;
+export const ACTIVITY_CAP = 10;
 
 export const SHIFT_LABELS = {
   day: 'Day', night: 'Night', off: 'Off', unknown: 'Unknown',
@@ -18,6 +18,27 @@ export const isOffShift = t => t === OFF || t === 'leave';
 export const isWorkingShift = t => t === DAY || t === NIGHT || t === 'overtime';
 export const bothOffEffective = s => isOffShift(s.intel) && isOffShift(s.pfizer);
 export const bothWorkingEffective = s => isWorkingShift(s.intel) && isWorkingShift(s.pfizer);
+
+// Calendar badge treatment per status: day orange, night blue,
+// overtime green, hospital rose, leave greyed-out (letter visible).
+// Off (and unknown) shows NO badge on the calendar, so a working
+// badge — or a grey leave badge — stands out at a glance.
+export function badgeState(shift) {
+  switch (shift) {
+    case DAY: return { visible: true, tone: 'day' };
+    case NIGHT: return { visible: true, tone: 'night' };
+    case 'overtime': return { visible: true, tone: 'overtime' };
+    case 'hospital': return { visible: true, tone: 'hospital' };
+    case 'leave': return { visible: true, tone: 'leave' };
+    default: return { visible: false, tone: 'off' };
+  }
+}
+
+// A date counts as edited when it carries a shift override for either
+// person or an event/note.
+export function isEditedDay(override, note) {
+  return Boolean((override && (override.intel || override.pfizer)) || note);
+}
 
 // ---------- Activity feed ----------
 let activitySeq = 0;
