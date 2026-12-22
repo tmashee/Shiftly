@@ -342,7 +342,7 @@ function openDaySheet(date, focusNote = false) {
     <div class="note-fields">
       <label>Event / note title<input id="noteTitle" type="text" placeholder="e.g. Appointment, annual leave" value="${esc(note.title || '')}"></label>
       <div class="cols">
-        <label>Time<input id="noteTime" type="time" value="${esc(note.time || '')}"></label>
+        <label>Time (optional)<input id="noteTime" type="time" value="${esc(note.time || '')}"></label>
         <label>Location<input id="noteLocation" type="text" placeholder="Optional" value="${esc(note.location || '')}"></label>
       </div>
       <label>Details<textarea id="noteText" rows="2" placeholder="Optional details">${esc(note.text || '')}</textarea></label>
@@ -366,8 +366,11 @@ function openDaySheet(date, focusNote = false) {
     if (Object.keys(next).length) state.overrides[key] = next; else delete state.overrides[key];
     const title = $('#noteTitle').value.trim(), time = $('#noteTime').value,
       location = $('#noteLocation').value.trim(), text = $('#noteText').value.trim();
-    if (title || time || location || text) state.notes[key] = { ...(state.notes[key] || {}), title, time, location, text };
-    else delete state.notes[key];
+    if (title || time || location || text) {
+      const noteData = { ...(state.notes[key] || {}), title, location, text };
+      if (time) noteData.time = time; else delete noteData.time; // time is optional; omit when empty
+      state.notes[key] = noteData;
+    } else delete state.notes[key];
     saveCloudState();
     closeDaySheet();
     render();
