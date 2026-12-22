@@ -89,7 +89,7 @@ Checks the pattern logic against known dates (Intel nights 21–23 Dec 2026, Pfi
 
 ## Security note — publish the tightened rules
 
-`firestore.rules` now restricts `shared/schedule` to an email allowlist (Thabo's and his partner's Google accounts) and denies everything else. **Before publishing, confirm both addresses in the rules file** — the partner address is assumed from the calendar-share email and must match the Google account she signs in with.
+`firestore.rules` restricts `shared/schedule` to an email allowlist (the two people's Google accounts) and denies everything else. **The real addresses are kept out of this public repo** — the file has `PERSON_ONE@example.com` / `PERSON_TWO@example.com` placeholders. Before publishing, replace them with the real Google account addresses in the Firebase console copy (or a local copy you do not commit).
 
 Publishing needs the Firebase project owner's account (it cannot be done from this repo alone). Either:
 
