@@ -373,7 +373,10 @@ export function createAuthStateController(effects = {}) {
       effects.onPanel?.(panel, currentUser, changed);
       if (changed) {
         effects.onListenerStop?.(previousUser, currentUser, panel);
-        if (currentUser) effects.onListenerStart?.(currentUser, panel);
+        // Cloud reads/writes are for Google-signed-in users only.
+        // Anonymous/signed-out sessions never touch the shared doc:
+        // signed out shows the local generic calendar instead.
+        if (panel.signedIn) effects.onListenerStart?.(currentUser, panel);
         if (panel.signedIn) effects.onSignedIn?.(currentUser, panel);
         if (!currentUser) effects.onSignedOut?.(panel);
       }
@@ -381,4 +384,247 @@ export function createAuthStateController(effects = {}) {
     },
     current: () => currentUser
   };
+}
+
+// ---------- Generic signed-out profile ----------
+// Signed out, Shiftly shows a generic calendar (Shift 1 / Shift 2,
+// generic repeating patterns) stored ONLY in a separate local profile.
+// The real shared-calendar data lives in different storage keys and in
+// Firestore; generic state must never be written to the shared doc or
+// over the cached real data. Internal person keys stay 'intel'/'pfizer'
+// in both profiles so overrides/notes shapes are identical.
+export const GENERIC_PROFILE_KEY = 'shiftly-generic-profile';
+// Generic example template: a 28-day alternating day/night block cycle
+// in standard block notation (positive = on, negative = off):
+//   3,-2,2,-3,2,-2,3,-2,2,-3,2,-2
+// On-blocks alternate Day/Night. Shift 2 uses the same template offset
+// by half a cycle (anchor 14 days earlier). Generic naming only.
+export const GENERIC_TEMPLATE_BLOCKS = [
+  { days: 3, type: DAY }, { days: 2, type: OFF },
+  { days: 2, type: NIGHT }, { days: 3, type: OFF },
+  { days: 2, type: DAY }, { days: 2, type: OFF },
+  { days: 3, type: NIGHT }, { days: 2, type: OFF },
+  { days: 2, type: DAY }, { days: 3, type: OFF },
+  { days: 2, type: NIGHT }, { days: 2, type: OFF }
+];
+export const DEFAULT_GENERIC_SETTINGS = {
+  intelName: 'Shift 1',
+  pfizerName: 'Shift 2',
+  leaveAllowanceIntel: 25,
+  leaveAllowancePfizer: 25,
+  patternIntel: { blocks: GENERIC_TEMPLATE_BLOCKS, anchor: '2026-01-05' },
+  patternPfizer: { blocks: GENERIC_TEMPLATE_BLOCKS, anchor: '2025-12-22' }
+};
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const BLOCK_TYPES = new Set([DAY, NIGHT, OFF]);
+export function normalizeBlocks(value) {
+  if (!Array.isArray(value)) return null;
+  const blocks = [];
+  for (const b of value) {
+    const days = Math.round(+b?.days);
+    if (!Number.isFinite(days) || days < 1 || days > 31 || !BLOCK_TYPES.has(b?.type)) return null;
+    blocks.push({ days, type: b.type });
+  }
+  if (!blocks.length || blocks.length > 24) return null;
+  const total = blocks.reduce((n, b) => n + b.days, 0);
+  if (total < 1 || total > 92) return null;
+  return blocks;
+}
+// Legacy { cycle: 'DDNNOOOO' } patterns convert to blocks.
+export function cycleToBlocks(cycle) {
+  if (typeof cycle !== 'string' || !/^[DNO]{1,92}$/i.test(cycle.trim())) return null;
+  const code = { D: DAY, N: NIGHT, O: OFF };
+  const blocks = [];
+  for (const ch of cycle.trim().toUpperCase()) {
+    const type = code[ch];
+    if (blocks.length && blocks[blocks.length - 1].type === type) blocks[blocks.length - 1].days++;
+    else blocks.push({ days: 1, type });
+  }
+  return normalizeBlocks(blocks);
+}
+export function normalizePattern(value, fallback) {
+  const blocks = normalizeBlocks(value?.blocks) || cycleToBlocks(value?.cycle);
+  const anchor = typeof value?.anchor === 'string' && DATE_KEY_RE.test(value.anchor)
+    && !Number.isNaN(Date.parse(`${value.anchor}T00:00:00Z`)) ? value.anchor : '';
+  return {
+    blocks: blocks || fallback.blocks.map(b => ({ ...b })),
+    anchor: anchor || fallback.anchor
+  };
+}
+export const patternLength = pattern =>
+  (normalizeBlocks(pattern?.blocks) || []).reduce((n, b) => n + b.days, 0);
+export function blocksToCycle(blocks) {
+  const code = { [DAY]: 'D', [NIGHT]: 'N', [OFF]: 'O' };
+  return (normalizeBlocks(blocks) || []).map(b => code[b.type].repeat(b.days)).join('');
+}
+// Standard block notation: on-blocks positive, off-blocks negative.
+export function blocksToNotation(blocks) {
+  return (normalizeBlocks(blocks) || [])
+    .map(b => (b.type === OFF ? -b.days : b.days)).join(',');
+}
+// Parse block notation like "2,-2,3,-2". On-block Day/Night types are
+// taken from `previousBlocks` by on-block position where possible
+// (so editing lengths keeps D/N choices); new on-blocks default to Day.
+// Returns null for invalid notation.
+export function parseNotation(text, previousBlocks = []) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const parts = text.split(',').map(x => x.trim());
+  if (parts.length > 24) return null;
+  const prevOn = (normalizeBlocks(previousBlocks) || []).filter(b => b.type !== OFF);
+  let onIndex = 0;
+  const blocks = [];
+  for (const part of parts) {
+    if (!/^-?\d+$/.test(part)) return null;
+    const n = Number(part);
+    if (n === 0 || Math.abs(n) > 31) return null;
+    if (n < 0) blocks.push({ days: -n, type: OFF });
+    else {
+      const prev = prevOn[onIndex++];
+      blocks.push({ days: n, type: prev && prev.type !== OFF ? prev.type : DAY });
+    }
+  }
+  return normalizeBlocks(blocks);
+}
+export const isValidNotation = text => parseNotation(text) !== null;
+export function isValidPatternInput(blocks, anchor) {
+  return normalizeBlocks(blocks) !== null
+    && typeof anchor === 'string' && DATE_KEY_RE.test(anchor)
+    && !Number.isNaN(Date.parse(`${anchor}T00:00:00Z`));
+}
+export function normalizeGenericSettings(settings) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  const name = (v, fallback) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 24) : fallback);
+  const allowance = (v, fallback) => (Number.isFinite(+v) && +v >= 0 ? +v : fallback);
+  return {
+    ...s,
+    intelName: name(s.intelName, DEFAULT_GENERIC_SETTINGS.intelName),
+    pfizerName: name(s.pfizerName, DEFAULT_GENERIC_SETTINGS.pfizerName),
+    leaveAllowanceIntel: allowance(s.leaveAllowanceIntel, 25),
+    leaveAllowancePfizer: allowance(s.leaveAllowancePfizer, 25),
+    patternIntel: normalizePattern(s.patternIntel, DEFAULT_GENERIC_SETTINGS.patternIntel),
+    patternPfizer: normalizePattern(s.patternPfizer, DEFAULT_GENERIC_SETTINGS.patternPfizer)
+  };
+}
+export function normalizeGenericProfile(value) {
+  const p = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return {
+    settings: normalizeGenericSettings(p.settings),
+    overrides: p.overrides && typeof p.overrides === 'object' && !Array.isArray(p.overrides) ? p.overrides : {},
+    notes: p.notes && typeof p.notes === 'object' && !Array.isArray(p.notes) ? p.notes : {},
+    activity: Array.isArray(p.activity) ? capActivity(p.activity) : []
+  };
+}
+export function genericShiftFor(date, pattern) {
+  const p = normalizePattern(pattern, DEFAULT_GENERIC_SETTINGS.patternIntel);
+  const cycle = blocksToCycle(p.blocks);
+  const [y, m, d] = p.anchor.split('-').map(Number);
+  const anchor = new Date(Date.UTC(y, m - 1, d));
+  const index = ((diffDays(anchor, date) % cycle.length) + cycle.length) % cycle.length;
+  return { D: DAY, N: NIGHT, O: OFF }[cycle[index]];
+}
+export function genericBaseShifts(date, settings) {
+  const s = normalizeGenericSettings(settings);
+  return {
+    intel: genericShiftFor(date, s.patternIntel),
+    pfizer: genericShiftFor(date, s.patternPfizer)
+  };
+}
+
+// ---------- Data-safety guards ----------
+// The one rule everything else hangs off: cloud writes happen only for
+// a Google-signed-in user in real mode. Generic (signed-out) state is
+// local-only, always.
+export const modeForAuth = user => (user && !user.isAnonymous ? 'real' : 'generic');
+export const shouldWriteCloud = ({ signedIn, mode } = {}) => signedIn === true && mode === 'real';
+export const shouldReadCloud = shouldWriteCloud;
+
+// ---------- Export / import ----------
+// Backup file for the full calendar state. `kind` records which profile
+// it came from so an import can never land in the wrong place:
+//   shared  + signed in  -> real data + Firestore
+//   shared  + signed out -> on-device real cache only (not displayed)
+//   generic + signed out -> generic profile
+//   generic + signed in  -> generic profile storage only (not displayed)
+export const EXPORT_FORMAT = 'shiftly-backup';
+export const EXPORT_VERSION = 1;
+export function buildExport({ kind, settings, overrides, notes, activity, exportedAt } = {}) {
+  return {
+    app: 'Shiftly',
+    format: EXPORT_FORMAT,
+    version: EXPORT_VERSION,
+    kind: kind === 'generic' ? 'generic' : 'shared',
+    exportedAt: exportedAt || new Date().toISOString(),
+    data: {
+      settings: settings && typeof settings === 'object' ? settings : {},
+      overrides: overrides && typeof overrides === 'object' ? overrides : {},
+      notes: notes && typeof notes === 'object' ? notes : {},
+      activity: Array.isArray(activity) ? capActivity(activity) : []
+    }
+  };
+}
+const OVERRIDE_VALUES = new Set([DAY, NIGHT, OFF, 'leave', 'hospital', 'overtime']);
+function sanitizeOverrides(value) {
+  const out = {};
+  for (const [k, v] of Object.entries(value || {})) {
+    if (!DATE_KEY_RE.test(k) || !v || typeof v !== 'object') continue;
+    const entry = {};
+    for (const who of PEOPLE) if (OVERRIDE_VALUES.has(v[who])) entry[who] = v[who];
+    if (Object.keys(entry).length) out[k] = entry;
+  }
+  return out;
+}
+function sanitizeNotes(value) {
+  const out = {};
+  for (const [k, v] of Object.entries(value || {})) {
+    if (!DATE_KEY_RE.test(k) || !v || typeof v !== 'object') continue;
+    const entry = {};
+    for (const field of ['title', 'time', 'location', 'text']) {
+      if (typeof v[field] === 'string' && v[field]) entry[field] = v[field].slice(0, 500);
+    }
+    if (Object.keys(entry).length) out[k] = entry;
+  }
+  return out;
+}
+function sanitizeActivity(value) {
+  return capActivity((Array.isArray(value) ? value : [])
+    .filter(e => e && typeof e === 'object' && typeof e.text === 'string' && typeof e.at === 'string')
+    .map(e => ({
+      id: String(e.id || `${Date.parse(e.at) || 0}-import`),
+      at: e.at,
+      byId: String(e.byId || 'import'),
+      byLabel: String(e.byLabel || 'Import').slice(0, 60),
+      text: e.text.slice(0, 300),
+      dateKey: DATE_KEY_RE.test(e.dateKey || '') ? e.dateKey : null
+    })));
+}
+export function validateImport(value) {
+  const fail = error => ({ ok: false, error });
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('That file is not a Shiftly backup.');
+  if (value.format !== EXPORT_FORMAT) return fail('That file is not a Shiftly backup (missing format marker).');
+  if (value.version !== EXPORT_VERSION) return fail(`Unsupported backup version (${value.version ?? 'none'}).`);
+  if (value.kind !== 'shared' && value.kind !== 'generic') return fail('Backup does not say which calendar it belongs to.');
+  const data = value.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return fail('Backup has no calendar data.');
+  if (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) return fail('Backup settings are missing or invalid.');
+  for (const field of ['overrides', 'notes']) {
+    if (data[field] !== undefined && (typeof data[field] !== 'object' || Array.isArray(data[field]))) {
+      return fail(`Backup ${field} are invalid.`);
+    }
+  }
+  if (data.activity !== undefined && !Array.isArray(data.activity)) return fail('Backup activity is invalid.');
+  return {
+    ok: true,
+    kind: value.kind,
+    exportedAt: typeof value.exportedAt === 'string' ? value.exportedAt : null,
+    data: {
+      settings: data.settings,
+      overrides: sanitizeOverrides(data.overrides),
+      notes: sanitizeNotes(data.notes),
+      activity: sanitizeActivity(data.activity)
+    }
+  };
+}
+export function importTarget(kind, signedIn) {
+  if (kind === 'shared') return signedIn ? 'cloud-real' : 'local-real-cache';
+  return signedIn ? 'generic-profile' : 'local-generic';
 }

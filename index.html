@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
-<link rel="stylesheet" href="styles.css?v=16">
+<link rel="stylesheet" href="styles.css?v=17">
 </head>
 <body>
 <div class="app">
@@ -49,15 +49,15 @@
   </section>
 
   <section class="legend" aria-label="Legend">
-    <span id="legendIntel"><i class="badge intel day">I</i> Intel</span>
-    <span id="legendPfizer"><i class="badge pfizer day">P</i> Pfizer</span>
+    <span id="legendIntel"><i class="badge intel day" id="legendIntelBadge">1</i> <span id="legendIntelName">Shift 1</span></span>
+    <span id="legendPfizer"><i class="badge pfizer day" id="legendPfizerBadge">2</i> <span id="legendPfizerName">Shift 2</span></span>
     <span><i class="swatch day"></i> Day</span>
     <span><i class="swatch night"></i> Night</span>
     <span><i class="swatch both"></i> Both working</span>
   </section>
 
   <footer>
-    <p>Intel: C shift (CWW calendar, 2026–2027). Pfizer: Shift D, 28-day pattern — dates outside Jan–Jun 2027 are pattern-based projections, not confirmed roster dates. Shift times are not shown.</p>
+    <p id="footerNote">Generic calendar: Shift 1 and Shift 2 follow repeating patterns you can rename and change in settings. Sign in with Google to see and sync your shared calendar.</p>
   </footer>
 </main>
 
@@ -67,7 +67,7 @@
 <section id="activitySheet" class="day-sheet is-hidden" role="dialog" aria-modal="true" aria-label="Activity">
   <div class="sheet-handle"></div>
   <div class="sheet-topline">
-    <div><p class="overline">SHARED CALENDAR</p><h2>Activity</h2></div>
+    <div><p class="overline" id="activityOverline">THIS DEVICE</p><h2>Activity</h2></div>
     <button id="activityClose" class="close-button" type="button" aria-label="Close">×</button>
   </div>
   <div id="activityBody" class="sheet-body"></div>
@@ -127,11 +127,25 @@
       <button id="openPlannerPanel" type="button">Leave planner</button>
     </div>
     <div class="panel-actions">
-      <label class="panel-field">Intel calendar name<input id="intelNameInput" type="text" maxlength="24"></label>
-      <label class="panel-field">Pfizer calendar name<input id="pfizerNameInput" type="text" maxlength="24"></label>
-      <label class="panel-field">Intel annual leave allowance (days)<input id="leaveIntelInput" type="number" min="0" max="60" inputmode="numeric"></label>
-      <label class="panel-field">Pfizer annual leave allowance (days)<input id="leavePfizerInput" type="number" min="0" max="60" inputmode="numeric"></label>
+      <label class="panel-field"><span id="intelNameLabel">Shift 1 calendar name</span><input id="intelNameInput" type="text" maxlength="24"></label>
+      <label class="panel-field"><span id="pfizerNameLabel">Shift 2 calendar name</span><input id="pfizerNameInput" type="text" maxlength="24"></label>
+      <label class="panel-field"><span id="leaveIntelLabel">Shift 1 annual leave allowance (days)</span><input id="leaveIntelInput" type="number" min="0" max="60" inputmode="numeric"></label>
+      <label class="panel-field"><span id="leavePfizerLabel">Shift 2 annual leave allowance (days)</span><input id="leavePfizerInput" type="number" min="0" max="60" inputmode="numeric"></label>
+      <div id="patternFields">
+        <p class="panel-note">Block notation: positive = on, negative = off (e.g. 2,-2,3,-2). Tap a block to switch Day / Night / Off, use − / + for its length.</p>
+        <div class="pattern-editor" id="patternEditorIntel"></div>
+        <div class="pattern-editor" id="patternEditorPfizer"></div>
+      </div>
       <button id="saveNames" type="button">Save settings</button>
+    </div>
+    <div class="panel-actions">
+      <p class="panel-note" id="dataNote"></p>
+      <div class="panel-data-row">
+        <button id="exportData" type="button">Export data</button>
+        <button id="importData" type="button">Import data</button>
+      </div>
+      <input id="importFile" type="file" accept="application/json,.json" class="is-hidden" aria-hidden="true" tabindex="-1">
+      <p class="panel-note" id="dataStatus" role="status"></p>
     </div>
     <div class="panel-actions">
       <p class="panel-note" id="notifStatus"></p>
@@ -141,6 +155,6 @@
   </div>
 </div>
 </div>
-<script type="module" src="app.js?v=16"></script>
+<script type="module" src="app.js?v=17"></script>
 </body>
 </html>

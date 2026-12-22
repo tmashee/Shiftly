@@ -351,3 +351,24 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 .panel-actions:has(>#openActivityPanel){grid-template-columns:1fr 1fr}
 .note-fields input::placeholder{font-size:14px}
 .panel-field{font-size:12px}
+
+/* Export/import row + generic pattern fields in the account panel. */
+.panel-data-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#patternFields{display:grid;gap:8px}
+
+/* Generic pattern editor: block chips + live preview. */
+.pattern-editor{display:grid;gap:8px;border-top:1px solid rgba(255,255,255,.1);padding-top:10px}
+.pattern-title{margin:0;font-size:13px;font-weight:700;color:var(--text)}
+.block-chips{display:flex;flex-wrap:wrap;gap:6px}
+.block-chip{display:inline-flex;align-items:stretch;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.16)}
+.block-chip button{border:0;background:rgba(255,255,255,.1);color:var(--text);font-weight:700;min-width:26px;min-height:36px;padding:4px 5px;font-size:13px}
+.block-chip .block-main{min-width:38px}
+.block-chip.day .block-main{background:#f59e0b;color:#1c1005}
+.block-chip.night .block-main{background:#2563eb;color:#fff}
+.block-chip.off .block-main{background:rgba(255,255,255,.16);color:#d1d1d6}
+.block-add{border:1px dashed rgba(255,255,255,.3);background:transparent;color:var(--text);border-radius:10px;font-weight:700;min-height:36px;padding:4px 10px}
+.pattern-preview{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.preview-day{font-style:normal;font-size:10px;font-weight:700;text-align:center;border-radius:5px;padding:3px 0;background:rgba(255,255,255,.12);color:#d1d1d6}
+.preview-day.day{background:#f59e0b;color:#1c1005}
+.preview-day.night{background:#2563eb;color:#fff}
+.preview-legend .preview-day{display:inline-block;min-width:18px;padding:2px 0}
