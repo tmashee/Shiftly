@@ -7,7 +7,7 @@
   --text:#f5f5f7;--muted:#aeaeb2;--faint:#8e8e93;
   --accent:#5b8cff;--accent-2:#3b6fe0;
   --green:#30d158;--red:#ff6b5e;--amber:#ff9f0a;
-  --day:#3b82f6;--night:#8b5cf6;--both:rgba(245,197,66,.13);--gold:#f5c542;
+  --day:#3b82f6;--night:#f97316;--both:rgba(245,197,66,.09);--gold:#f5c542;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 *::-webkit-scrollbar{display:none;width:0;height:0}
@@ -54,7 +54,7 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 
 /* Hero — the old next-shift / selected-day card, dark. */
 .hero{margin:6px 0 12px;padding:14px;border-radius:24px;
-  background:linear-gradient(135deg,#23232b 0%,#1d2440 58%,#1a2b4d 100%);
+  background:var(--surface);
   border:1px solid var(--border);box-shadow:0 12px 28px rgba(0,0,0,.35)}
 .hero-top{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
 .hero-date{margin:0;font-size:19px;font-weight:800;letter-spacing:-.03em;line-height:1.15}
@@ -64,7 +64,7 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .hero-status.both-off{color:#7ee2a0}.hero-status.both-work{color:var(--gold)}
 .hero-shifts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:11px}
 .hero-shift{display:flex;align-items:center;gap:9px;padding:8px 12px;border-radius:14px;
-  background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.06);text-align:left;width:100%}
+  background:rgba(255,255,255,.07);border:1px solid var(--border);text-align:left;width:100%}
 .hero-shift:active{background:rgba(255,255,255,.12)}
 .hero-shift b{display:block;font-size:13px;letter-spacing:.02em}
 .hero-shift span{display:block;font-size:12px;color:var(--muted);font-weight:600}
@@ -73,9 +73,9 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .hero-note{margin:11px 0 0;padding:9px 11px;border-radius:11px;
   background:rgba(255,255,255,.08);font-size:13px;line-height:1.4}
 .hero-note strong{margin-right:5px;font-size:10px;letter-spacing:.08em;color:var(--gold)}
-.hero-summary{display:flex;justify-content:space-between;gap:10px;white-space:nowrap;width:100%;
+.hero-summary{display:flex;justify-content:space-between;gap:8px;white-space:nowrap;width:100%;overflow:hidden;
   margin-top:12px;padding:10px 2px 0;border:0;border-top:1px solid rgba(255,255,255,.1);
-  background:none;font-size:12.5px;color:var(--muted);font-weight:600;text-align:left;min-height:40px;align-items:center}
+  background:none;font-size:12px;color:var(--muted);font-weight:600;text-align:left;min-height:40px;align-items:center}
 .hero-summary b{color:var(--text)}
 .hero-breakdown{margin-top:4px}
 .bd-row{display:flex;justify-content:space-between;padding:5px 2px;font-size:14px;color:var(--muted)}
@@ -97,9 +97,9 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .weekdays,.month-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
 .weekdays{margin-bottom:5px}
 .weekdays span{text-align:center;color:var(--faint);font-size:11px;font-weight:750}
-.cell{position:relative;min-height:50px;padding:6px 2px 5px;border:0;border-radius:14px;
+.cell{position:relative;min-height:48px;padding:6px 3px 5px;overflow:hidden;min-width:0;border:0;border-radius:14px;
   background:transparent;color:var(--text);display:flex;flex-direction:column;
-  align-items:center;gap:5px;width:100%}
+  align-items:center;gap:4px;width:100%}
 .cell:active{transform:scale(.96)}
 .cell.other{opacity:.32}
 .cell.both{background:var(--both)}
@@ -109,18 +109,17 @@ h2{margin:0;font-size:19px;letter-spacing:-.03em}
 .cell.selected{box-shadow:inset 0 0 0 2px #fff;background:var(--surface-2)}
 .cell.today.selected{background:var(--accent-2);box-shadow:inset 0 0 0 2px #fff}
 .cell .num{font-size:13px;font-weight:750;font-variant-numeric:tabular-nums;line-height:1}
-.cell .note-dot{position:absolute;top:6px;right:6px;width:6px;height:6px;
+.cell .note-dot{position:absolute;top:5px;right:5px;width:5px;height:5px;
   border-radius:50%;background:var(--gold)}
 /* Intel + Pfizer always side by side, never stacked. */
-.badges{display:inline-flex;flex-direction:row;flex-wrap:nowrap;gap:4px;align-items:center}
+.badges{display:inline-flex;flex-direction:row;flex-wrap:nowrap;gap:3px;align-items:center;max-width:100%}
 .badge{display:inline-flex;align-items:center;justify-content:center;flex:none;
-  width:19px;height:19px;border-radius:7px;font-style:normal;font-weight:800;
-  font-size:10.5px;color:#fff;background:linear-gradient(145deg,#3b82f6,#1d4ed8);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
+  width:15px;height:15px;border-radius:5px;font-style:normal;font-weight:800;
+  font-size:9px;line-height:1;color:#fff;background:var(--day)}
 .badge.pfizer{border-radius:50%}
-.badge.night{background:linear-gradient(145deg,#8b5cf6,#6d28d9)}
+.badge.night{background:#ea580c}
 .badge.off,.badge.unknown{background:var(--surface-3);color:var(--muted);box-shadow:none}
-.badge.leave,.badge.hospital,.badge.overtime{background:linear-gradient(145deg,#ff9f0a,#d97706)}
+.badge.leave,.badge.hospital,.badge.overtime{background:#db2777}
 
 .legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;
   color:var(--muted);font-size:12.5px;margin:13px 4px 0;padding-right:72px}
@@ -197,7 +196,7 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
 .seg-more{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:5px}
 .seg-more button{min-height:38px;border:1px dashed var(--border-strong);border-radius:11px;
   background:transparent;color:var(--muted);font-size:12px;font-weight:700;padding:4px 2px}
-.seg-more button.selected{border-style:solid;border-color:transparent;background:#d97706;color:#fff}
+.seg-more button.selected{border-style:solid;border-color:transparent;background:#db2777;color:#fff}
 .note-fields{display:grid;gap:9px;padding:12px 14px;border:1px solid var(--border);
   border-radius:16px;background:var(--surface-2)}
 .note-fields label{display:grid;gap:6px;color:var(--muted);font-size:13px;font-weight:700}
@@ -252,3 +251,5 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
   .day-sheet,.panel-card{animation:none}
   .sync-dot.is-syncing{animation:none}
 }
+.hero-summary span{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.hero-summary span:last-child{flex:none}
