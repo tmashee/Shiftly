@@ -3,12 +3,12 @@
 // with unversioned asset URLs: after the PR #3 merge it served the new
 // HTML shell with stale styles/scripts, leaving a broken page. This
 // worker is network-first for navigations/HTML, cache-first only for
-// versioned (?v=14) assets, activates immediately (skipWaiting +
+// versioned (?v=15) assets, activates immediately (skipWaiting +
 // clients.claim) and deletes every old cache on activate, so a client
 // stuck on the broken shell recovers on its next load.
-const CACHE = 'shiftly-v14';
-const ASSETS = ['./', './index.html', './styles.css?v=14', './app.js?v=14',
-  './shifts.js?v=14', './features.js?v=14', './manifest.json', './icon.svg'];
+const CACHE = 'shiftly-v15';
+const ASSETS = ['./', './index.html', './styles.css?v=15', './app.js?v=15',
+  './shifts.js?v=15', './features.js?v=15', './manifest.json', './icon.svg'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE)
     .then(cache => cache.addAll(ASSETS))
