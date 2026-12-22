@@ -1,4 +1,4 @@
-import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=16';
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=17';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
   leaveBalance, bridgeOpportunities,
@@ -6,7 +6,11 @@ import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, l
   normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
   normalizeCalendarNames, normalizeEventTime,
   shouldFallbackToRedirect, authErrorMessage, syncStatusText,
-  deriveAuthPanelState, createAuthStateController } from './features.js?v=16';
+  deriveAuthPanelState, createAuthStateController,
+  GENERIC_PROFILE_KEY, normalizeGenericProfile, normalizeGenericSettings,
+  genericBaseShifts, genericShiftFor, isValidPatternInput, modeForAuth, shouldWriteCloud,
+  blocksToNotation, parseNotation, patternLength,
+  buildExport, validateImport, importTarget } from './features.js?v=17';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
@@ -24,18 +28,21 @@ const firebaseConfig = {
   measurementId: 'G-8LWRFKCB1Y'
 };
 
-// Shiftly — ported from the Muse Shift Calendar (dark, I/P badges, one
-// colour for day shifts, one for nights, faint gold on both-working days).
+// Shiftly — ported from the Muse Shift Calendar (dark, letter/number
+// badges, one colour for day shifts, one for nights, faint gold on
+// both-working days).
 // Firebase sync keeps the original Shiftly model: one shared document,
 // shared/schedule, holding { settings, overrides, notes, syncMeta }.
-// Anonymous auth reads; Google sign-in writes (see firestore.rules).
-// Everything also works offline from localStorage when Firebase is
-// unreachable or the user is signed out.
+// Signed in with Google: the real shared calendar, synced.
+// Signed out: a GENERIC calendar (Shift 1 / Shift 2, generic patterns)
+// stored only in a separate local profile. Generic state is never
+// written to Firestore and never overwrites the cached real data;
+// signing in restores the real calendar exactly as it was.
 
 let cloudDocument;
 let cloudReady = false;
 let currentUserId;
-let currentUserLabel = 'Anonymous device';
+let currentUserLabel = 'You (this device)';
 let lastLocalUpdateAt = 0;
 let cloudWriteQueue = Promise.resolve();
 let stopCloudListener;
@@ -48,24 +55,42 @@ function readStoredObject(key) {
 }
 
 const today = () => { const n = new Date(); return utcDate(n.getFullYear(), n.getMonth() + 1, n.getDate()); };
+// Two strictly separate data buckets:
+//   real    — the shared calendar. Cached in the original localStorage
+//             keys, synced to Firestore when signed in.
+//   generic — signed-out Shift 1 / Shift 2 calendar, one local key.
+// `state` always holds the ACTIVE bucket; switching mode persists the
+// outgoing bucket to its own keys and loads the incoming one. The app
+// starts generic and only shows real data after Google sign-in.
+function loadRealBucket() {
+  return {
+    // settings kept compatible with the previous Shiftly app; unknown
+    // fields from the synced document are preserved, never dropped.
+    settings: normalizeCalendarNames({ leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') }),
+    overrides: readStoredObject('shiftly-overrides'),
+    notes: readStoredObject('shiftly-notes'),
+    activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })()
+  };
+}
+function loadGenericBucket() {
+  return normalizeGenericProfile(readStoredObject(GENERIC_PROFILE_KEY));
+}
+let mode = 'generic';
 const state = {
   view: 'month',
   cursor: today(),
   selected: today(),
-  // settings kept compatible with the previous Shiftly app; unknown fields
-  // from the synced document are preserved, never dropped.
-  settings: normalizeCalendarNames({ leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...readStoredObject('shiftly-settings') }),
-  overrides: readStoredObject('shiftly-overrides'),
-  notes: readStoredObject('shiftly-notes'),
-  activity: (() => { try { const a = JSON.parse(localStorage.getItem('shiftly-activity') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })(),
+  ...loadGenericBucket(),
   // Who is shown on the calendar (hero-tile toggle). Personal view
   // preference: localStorage only, never written to the shared doc.
   hiddenPeople: normalizeHiddenPeople(readStoredObject('shiftly-hidden-people'))
 };
+const isGeneric = () => mode === 'generic';
+const badgeLetters = () => (isGeneric() ? { intel: '1', pfizer: '2' } : { intel: 'I', pfizer: 'P' });
 let deviceId = localStorage.getItem('shiftly-device-id');
 if (!deviceId) { deviceId = 'device-' + Math.random().toString(36).slice(2, 10); localStorage.setItem('shiftly-device-id', deviceId); }
 const myId = () => currentUserId || deviceId;
-const myLabel = () => (currentUserLabel && currentUserLabel !== 'Anonymous device') ? currentUserLabel : 'You (this device)';
+const myLabel = () => currentUserLabel || 'You (this device)';
 const names = () => ({ intel: state.settings.intelName, pfizer: state.settings.pfizerName });
 
 const $ = s => document.querySelector(s);
@@ -73,16 +98,43 @@ const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').re
 const fmt = (date, options) => new Intl.DateTimeFormat('en-IE', { ...options, timeZone: 'UTC' }).format(date);
 const label = t => ({ day: 'Day shift', night: 'Night shift', off: 'Off', unknown: 'Not in calendar data', leave: 'Annual leave', hospital: 'Hospital appointment', overtime: 'Overtime' })[t] || t;
 
+function activeBaseShifts(date) {
+  return isGeneric() ? genericBaseShifts(date, state.settings) : baseShifts(date);
+}
 function shiftsFor(date) {
-  const base = baseShifts(date);
+  const base = activeBaseShifts(date);
   const override = state.overrides[dayKey(date)] || {};
   return { intel: override.intel || base.intel, pfizer: override.pfizer || base.pfizer };
 }
 function persistLocal() {
+  // Each bucket writes only to its own keys — generic edits can never
+  // touch the cached real data, and vice versa.
+  if (isGeneric()) {
+    localStorage.setItem(GENERIC_PROFILE_KEY, JSON.stringify({
+      settings: state.settings, overrides: state.overrides,
+      notes: state.notes, activity: state.activity
+    }));
+    return;
+  }
   localStorage.setItem('shiftly-settings', JSON.stringify(state.settings));
   localStorage.setItem('shiftly-overrides', JSON.stringify(state.overrides));
   localStorage.setItem('shiftly-notes', JSON.stringify(state.notes));
   localStorage.setItem('shiftly-activity', JSON.stringify(state.activity));
+}
+// Switch the displayed bucket. Persists the outgoing bucket first;
+// the incoming bucket is loaded fresh from its own storage.
+function activateMode(nextMode) {
+  if (nextMode === mode) return;
+  persistLocal();
+  mode = nextMode;
+  const bucket = isGeneric() ? loadGenericBucket() : loadRealBucket();
+  state.settings = bucket.settings;
+  state.overrides = bucket.overrides;
+  state.notes = bucket.notes;
+  state.activity = bucket.activity;
+  updateBell();
+  renderChrome();
+  render();
 }
 function recordActivity(lines, dk) {
   if (!lines.length) return;
@@ -133,8 +185,9 @@ window.addEventListener('online', renderSyncStatus);
 window.addEventListener('offline', renderSyncStatus);
 function saveCloudState() {
   persistLocal();
-  // Signed out (or sync not ready): on-device only, nothing to upload.
-  if (!syncState.signedIn || !cloudReady || !cloudDocument) { renderSyncStatus(); return; }
+  // Hard guard: only a Google-signed-in user in real mode writes to
+  // Firestore. Generic/signed-out state is local-only, always.
+  if (!shouldWriteCloud({ signedIn: syncState.signedIn, mode }) || !cloudReady || !cloudDocument) { renderSyncStatus(); return; }
   syncState.saving = true; renderSyncStatus();
   const updatedAt = new Date().toISOString();
   lastLocalUpdateAt = Date.parse(updatedAt);
@@ -148,6 +201,8 @@ function saveCloudState() {
     });
 }
 function applyCloudData(data) {
+  // Cloud data only ever lands in the real bucket while signed in.
+  if (isGeneric() || !syncState.signedIn) return;
   const remoteAt = data.syncMeta ? Date.parse(data.syncMeta.updatedAt) : 0;
   if (remoteAt && remoteAt < lastLocalUpdateAt) return;
   if (data.settings && typeof data.settings === 'object') state.settings = normalizeCalendarNames({ ...state.settings, ...data.settings });
@@ -174,6 +229,7 @@ function applyCloudData(data) {
   render();
 }
 function listenForCloudState() {
+  if (!shouldWriteCloud({ signedIn: syncState.signedIn, mode })) return;
   if (stopCloudListener) stopCloudListener();
   stopCloudListener = fb.onSnapshot(cloudDocument, snapshot => {
     cloudReady = true;
@@ -192,9 +248,13 @@ const PERSON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 // Panel rendering is derived purely from the auth user (see
 // deriveAuthPanelState): no separate signed-in flag can disagree.
 function renderAuthPanel(panel, user) {
-  currentUserId = user?.uid || null;
-  currentUserLabel = panel.signedIn ? panel.identity : 'Anonymous device';
+  currentUserId = panel.signedIn ? (user?.uid || null) : null;
+  currentUserLabel = panel.signedIn ? panel.identity : 'You (this device)';
   syncState.signedIn = panel.signedIn;
+  // Mode follows auth state, and switches BEFORE the controller starts
+  // the listener or saves — so generic data can never be uploaded and
+  // real data is never displayed signed out.
+  activateMode(modeForAuth(user));
   if (!panel.signedIn) {
     syncState.listenerLive = false; syncState.saving = false;
     syncState.lastSyncedAt = null; cloudReady = false;
@@ -222,22 +282,7 @@ function updateAuthStatus(user) { renderAuthPanel(deriveAuthPanelState(user), us
 // Google -> signed out -> anonymous), and sign-in results are fed
 // through the same controller, so a completed sign-in immediately
 // replaces any signed-out panel state.
-let authBootstrapReady = false;
-let anonymousBootstrapInFlight = false;
 let stopAuthStateListener;
-async function bootstrapAnonymous() {
-  if (!authBootstrapReady || !fb || !firebaseAuth || firebaseAuth.currentUser || anonymousBootstrapInFlight) return;
-  anonymousBootstrapInFlight = true;
-  try {
-    await fb.signInAnonymously(firebaseAuth);
-  } catch (error) {
-    pendingAuthMessage = 'Cloud sync unavailable — anonymous sign-in is not enabled in Firebase Auth > Sign-in method. Changes stay on this device.';
-    renderAuthPanel(deriveAuthPanelState(firebaseAuth.currentUser), firebaseAuth.currentUser);
-    console.error('Anonymous sign-in failed.', error);
-  } finally {
-    anonymousBootstrapInFlight = false;
-  }
-}
 const authController = createAuthStateController({
   onPanel: renderAuthPanel,
   onListenerStop: () => {
@@ -251,8 +296,9 @@ const authController = createAuthStateController({
     cloudReady = true;
     listenForCloudState();
   },
-  onSignedIn: () => saveCloudState(),
-  onSignedOut: () => { bootstrapAnonymous(); }
+  onSignedIn: () => saveCloudState()
+  // Signed out: no anonymous session, no cloud access — the generic
+  // local calendar is shown instead.
 });
 
 async function initializeCloudSync() {
@@ -273,8 +319,7 @@ async function initializeCloudSync() {
       user => authController.handle(user),
       error => showAuthError(error));
     // Complete a redirect sign-in if returning from Google (the iOS
-    // fallback when popups are blocked/unsupported). Anonymous
-    // bootstrap waits until this settles so it cannot race it.
+    // fallback when popups are blocked/unsupported).
     let redirectError = null;
     try {
       const redirectResult = await fb.getRedirectResult(firebaseAuth);
@@ -282,10 +327,12 @@ async function initializeCloudSync() {
     } catch (error) {
       redirectError = error;
     }
-    authBootstrapReady = true;
     if (redirectError) showAuthError(redirectError);
-    if (firebaseAuth.currentUser) authController.handle(firebaseAuth.currentUser);
-    else await bootstrapAnonymous();
+    // A leftover anonymous session from older builds is signed out:
+    // signed-out means generic local calendar, no cloud access.
+    if (firebaseAuth.currentUser?.isAnonymous) await fb.signOut(firebaseAuth);
+    else if (firebaseAuth.currentUser) authController.handle(firebaseAuth.currentUser);
+    else authController.handle(null);
   } catch (error) {
     syncState.offline = true; renderSyncStatus();
     $('#authStatus').textContent = 'Cloud sync unavailable — working offline on this device.';
@@ -305,8 +352,7 @@ async function signInWithGoogle() {
   try {
     // Direct sign-in only. Anonymous-account linking was removed: it
     // produced a second Google popup (link -> credential-already-in-use
-    // -> sign-in again) that could hang. The anonymous session is
-    // simply replaced by the Google session.
+    // -> sign-in again) that could hang.
     const result = await fb.signInWithPopup(firebaseAuth, new fb.GoogleAuthProvider());
     authController.handle(result.user);
   } catch (error) {
@@ -330,7 +376,8 @@ async function signInWithGoogle() {
 async function signOutUser() {
   clearAuthError();
   // onAuthStateChanged handles the rest: panel -> signed out,
-  // listener stops, anonymous session bootstraps for reads.
+  // listener stops, view returns to the generic local calendar
+  // (real data stays cached on-device and in Firestore, untouched).
   await fb.signOut(firebaseAuth);
 }
 
@@ -340,7 +387,7 @@ function badge(letter, who, shift) {
   return `<i class="badge ${who} ${shift}${hidden ? ' person-hidden' : ''}" title="${label(shift)}${hidden ? ' (hidden)' : ''}">${letter}</i>`;
 }
 // Intel and Pfizer always side by side in one row, never stacked.
-function badges(shifts) { return `<span class="badges">${badge('I', 'intel', shifts.intel)}${badge('P', 'pfizer', shifts.pfizer)}</span>`; }
+function badges(shifts) { const l = badgeLetters(); return `<span class="badges">${badge(l.intel, 'intel', shifts.intel)}${badge(l.pfizer, 'pfizer', shifts.pfizer)}</span>`; }
 function monthStart(date) { return utcDate(date.getUTCFullYear(), date.getUTCMonth() + 1, 1); }
 function weekStart(date) { return addDays(date, -((date.getUTCDay() + 6) % 7)); }
 function statusText(shifts) {
@@ -353,7 +400,7 @@ function cellHtml(date, otherMonth) {
   const classes = ['cell', otherMonth ? 'other' : '', showBothWorkingWash(shifts, state.hiddenPeople) ? 'both' : '',
     key === dayKey(today()) ? 'today' : '', key === dayKey(state.selected) ? 'selected' : ''].join(' ');
   return `<button type="button" class="${classes}" data-date="${key}"
-    aria-label="${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}: Intel ${label(shifts.intel)}, Pfizer ${label(shifts.pfizer)}">
+    aria-label="${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}: ${esc(names().intel)} ${label(shifts.intel)}, ${esc(names().pfizer)} ${label(shifts.pfizer)}">
     <span class="num">${date.getUTCDate()}</span>${badges(shifts)}${state.notes[key] ? '<span class="note-dot"></span>' : ''}</button>`;
 }
 function renderMonth() {
@@ -427,12 +474,12 @@ function renderHero() {
     <div class="hero-top">
       <div>
         <p class="hero-date">${key === dayKey(today()) ? 'Today · ' : ''}${fmt(date, { weekday: 'short', day: 'numeric', month: 'short' })}</p>
-        <p class="hero-meta">${fmt(date, { year: 'numeric' })}${pfizerIsProjection(date) ? ' · Pfizer is a pattern projection' : ''}</p>
+        <p class="hero-meta">${fmt(date, { year: 'numeric' })}${!isGeneric() && pfizerIsProjection(date) ? ' · Pfizer is a pattern projection' : ''}${isGeneric() ? ' · Generic calendar — sign in for your shared calendar' : ''}</p>
       </div>
       <span class="hero-status ${statusCls}">${statusText(shifts)}</span>
     </div>
     <div class="hero-shifts">
-      ${[['intel', 'I'], ['pfizer', 'P']].map(([who, letter]) => {
+      ${[['intel', badgeLetters().intel], ['pfizer', badgeLetters().pfizer]].map(([who, letter]) => {
         const hidden = isPersonHidden(state.hiddenPeople, who);
         return `<button type="button" class="hero-shift ${shifts[who]}${hidden ? ' is-person-hidden' : ''}" data-toggle-person="${who}"
         aria-pressed="${!hidden}" aria-label="${hidden ? 'Show' : 'Hide'} ${esc(state.settings[who + 'Name'])} shifts on the calendar">
@@ -518,14 +565,14 @@ function openDaySheet(date, focusNote = false) {
   $('#sheetOverline').textContent = focusNote ? 'ADD EVENT / NOTE' : 'EDIT DAY';
   $('#sheetTitle').textContent = fmt(date, { weekday: 'long', day: 'numeric', month: 'long' });
   $('#sheetBody').innerHTML = `
-    <p class="sheet-status">${statusText(shifts)}${pfizerIsProjection(date) ? ' · Pfizer date is a pattern projection' : ''}</p>
+    <p class="sheet-status">${statusText(shifts)}${!isGeneric() && pfizerIsProjection(date) ? ' · Pfizer date is a pattern projection' : ''}</p>
     ${(() => { const e = lastEditForDay(state.activity, key); return e ? `<p class="sheet-edited">Last edited by ${esc(e.byId === myId() ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>` : ''; })()}
     <div class="sheet-row">
-      <div class="sheet-row-head">${badge('I', 'intel', shifts.intel)}<b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}</span></div>
+      <div class="sheet-row-head">${badge(badgeLetters().intel, 'intel', shifts.intel)}<b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}</span></div>
       ${segHtml('intel', sheetDraft.intel)}
     </div>
     <div class="sheet-row">
-      <div class="sheet-row-head">${badge('P', 'pfizer', shifts.pfizer)}<b>${esc(state.settings.pfizerName)}</b><span>${label(shifts.pfizer)}</span></div>
+      <div class="sheet-row-head">${badge(badgeLetters().pfizer, 'pfizer', shifts.pfizer)}<b>${esc(state.settings.pfizerName)}</b><span>${label(shifts.pfizer)}</span></div>
       ${segHtml('pfizer', sheetDraft.pfizer)}
     </div>
     <div class="note-fields">
@@ -592,7 +639,29 @@ function closeDaySheet() {
   sheetDraft = null;
 }
 
+// Legend, footer and panel labels follow the active mode: signed out
+// there is no trace of the real calendar names anywhere on screen.
+function renderChrome() {
+  const l = badgeLetters();
+  $('#legendIntelBadge').textContent = l.intel;
+  $('#legendPfizerBadge').textContent = l.pfizer;
+  $('#legendIntelName').textContent = state.settings.intelName;
+  $('#legendPfizerName').textContent = state.settings.pfizerName;
+  $('#footerNote').textContent = isGeneric()
+    ? 'Generic calendar: Shift 1 and Shift 2 follow repeating patterns you can rename and change in settings. Sign in with Google to see and sync your shared calendar.'
+    : 'Intel: C shift (CWW calendar, 2026–2027). Pfizer: Shift D, 28-day pattern — dates outside Jan–Jun 2027 are pattern-based projections, not confirmed roster dates. Shift times are not shown.';
+  $('#activityOverline').textContent = isGeneric() ? 'THIS DEVICE' : 'SHARED CALENDAR';
+  $('#intelNameLabel').textContent = `${state.settings.intelName} calendar name`;
+  $('#pfizerNameLabel').textContent = `${state.settings.pfizerName} calendar name`;
+  $('#leaveIntelLabel').textContent = `${state.settings.intelName} annual leave allowance (days)`;
+  $('#leavePfizerLabel').textContent = `${state.settings.pfizerName} annual leave allowance (days)`;
+  $('#patternFields').classList.toggle('is-hidden', !isGeneric());
+  $('#dataNote').textContent = isGeneric()
+    ? 'Export saves a backup file of this generic calendar. Importing a shared-calendar backup while signed out stores it on this device only — sign in to view and sync it.'
+    : 'Export saves a backup file of the shared calendar (names, overrides, events, leave, activity). Import replaces it after confirmation.';
+}
 function render() {
+  renderChrome();
   $('#legendIntel').classList.toggle('person-hidden', isPersonHidden(state.hiddenPeople, 'intel'));
   $('#legendPfizer').classList.toggle('person-hidden', isPersonHidden(state.hiddenPeople, 'pfizer'));
   document.querySelectorAll('nav[aria-label="Main"] .nav').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
@@ -636,19 +705,196 @@ panel.addEventListener('touchend', e => {
   touchStartX = null;
   if (Math.abs(dx) > 56) move(dx < 0 ? 1 : -1);
 }, { passive: true });
-const openPanel = () => { $('#intelNameInput').value = state.settings.intelName; $('#pfizerNameInput').value = state.settings.pfizerName; $('#leaveIntelInput').value = state.settings.leaveAllowanceIntel ?? 25; $('#leavePfizerInput').value = state.settings.leaveAllowancePfizer ?? 25; refreshNotificationUI(); $('#accountPanel').classList.remove('hidden'); $('#panelClose').focus(); };
+const openPanel = () => {
+  renderChrome();
+  $('#intelNameInput').value = state.settings.intelName;
+  $('#pfizerNameInput').value = state.settings.pfizerName;
+  $('#leaveIntelInput').value = state.settings.leaveAllowanceIntel ?? 25;
+  $('#leavePfizerInput').value = state.settings.leaveAllowancePfizer ?? 25;
+  setDataStatus('');
+  if (isGeneric()) initPatternEditors();
+  refreshNotificationUI();
+  $('#accountPanel').classList.remove('hidden');
+  $('#panelClose').focus();
+};
 const closePanel = () => { $('#accountPanel').classList.add('hidden'); $('#avatarBtn').focus(); };
 $('#avatarBtn').onclick = openPanel;
 $('#panelClose').onclick = closePanel;
 $('#panelShade').onclick = closePanel;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); closeDaySheet(); closeSheets2(); } });
+// ---------- Generic pattern editor (block notation) ----------
+// Drafts live only in the panel until Save settings applies them to
+// the generic profile. Notation input and block chips edit the same
+// draft; preview shows the next 28 days from the anchor.
+const patternDrafts = { intel: null, pfizer: null };
+const BLOCK_CYCLE = { day: 'night', night: 'off', off: 'day' };
+const BLOCK_TAG = { day: 'D', night: 'N', off: 'O' };
+function initPatternEditors() {
+  for (const who of ['intel', 'pfizer']) {
+    const p = state.settings[who === 'intel' ? 'patternIntel' : 'patternPfizer'];
+    patternDrafts[who] = { blocks: p.blocks.map(b => ({ ...b })), anchor: p.anchor, error: null };
+    renderPatternEditor(who);
+  }
+}
+function renderPatternEditor(who) {
+  const draft = patternDrafts[who];
+  const name = who === 'intel' ? state.settings.intelName : state.settings.pfizerName;
+  const el = $(who === 'intel' ? '#patternEditorIntel' : '#patternEditorPfizer');
+  const preview = draft.error ? '' : Array.from({ length: 28 }, (_, i) => {
+    const d = addDays(parseKey(draft.anchor), i);
+    const t = genericShiftFor(d, draft);
+    return `<i class="preview-day ${t}" title="${dayKey(d)} ${label(t)}">${d.getUTCDate()}</i>`;
+  }).join('');
+  el.innerHTML = `
+    <p class="pattern-title">${esc(name)} pattern · ${patternLength(draft)}-day cycle</p>
+    <label class="panel-field">Block notation
+      <input type="text" class="pattern-notation" value="${esc(blocksToNotation(draft.blocks))}"
+        autocomplete="off" spellcheck="false" inputmode="text" aria-label="${esc(name)} block notation">
+    </label>
+    <div class="block-chips">
+      ${draft.blocks.map((b, i) => `<span class="block-chip ${b.type}">
+        <button type="button" class="block-main" data-block="${i}" aria-label="Block ${i + 1}: ${b.days} ${b.type}. Tap to switch type">${b.days}${BLOCK_TAG[b.type]}</button>
+        <button type="button" data-block-dec="${i}" aria-label="Shorten block ${i + 1}">−</button>
+        <button type="button" data-block-inc="${i}" aria-label="Lengthen block ${i + 1}">+</button>
+        <button type="button" data-block-del="${i}" aria-label="Remove block ${i + 1}">×</button>
+      </span>`).join('')}
+      <button type="button" class="block-add">+ Add block</button>
+    </div>
+    <label class="panel-field">Pattern start date
+      <input type="date" class="pattern-anchor" value="${esc(draft.anchor)}">
+    </label>
+    ${draft.error ? `<p class="panel-note is-error">${esc(draft.error)}</p>`
+      : `<p class="panel-note">Preview from start date:</p><div class="pattern-preview">${preview}</div>
+         <p class="panel-note preview-legend"><i class="preview-day day">D</i> Day <i class="preview-day night">N</i> Night <i class="preview-day off">O</i> Off</p>`}`;
+  el.querySelector('.pattern-notation').oninput = e => {
+    const blocks = parseNotation(e.target.value, draft.blocks);
+    if (blocks) { draft.blocks = blocks; draft.error = null; }
+    else draft.error = 'Invalid notation — use comma-separated blocks, positive = on, negative = off (e.g. 2,-2,3,-2).';
+    const pos = e.target.selectionStart;
+    renderPatternEditor(who);
+    const input = el.querySelector('.pattern-notation');
+    input.focus(); input.setSelectionRange(pos, pos);
+  };
+  el.querySelector('.pattern-anchor').onchange = e => { draft.anchor = e.target.value; renderPatternEditor(who); };
+  el.querySelectorAll('[data-block]').forEach(btn => btn.onclick = () => {
+    const b = draft.blocks[+btn.dataset.block];
+    b.type = BLOCK_CYCLE[b.type]; draft.error = null; renderPatternEditor(who);
+  });
+  el.querySelectorAll('[data-block-inc]').forEach(btn => btn.onclick = () => {
+    draft.blocks[+btn.dataset.blockInc].days = Math.min(31, draft.blocks[+btn.dataset.blockInc].days + 1);
+    renderPatternEditor(who);
+  });
+  el.querySelectorAll('[data-block-dec]').forEach(btn => btn.onclick = () => {
+    draft.blocks[+btn.dataset.blockDec].days = Math.max(1, draft.blocks[+btn.dataset.blockDec].days - 1);
+    renderPatternEditor(who);
+  });
+  el.querySelectorAll('[data-block-del]').forEach(btn => btn.onclick = () => {
+    if (draft.blocks.length > 1) draft.blocks.splice(+btn.dataset.blockDel, 1);
+    renderPatternEditor(who);
+  });
+  el.querySelector('.block-add').onclick = () => {
+    draft.blocks.push({ days: 2, type: 'off' }); renderPatternEditor(who);
+  };
+}
 $('#saveNames').onclick = () => {
-  state.settings = normalizeCalendarNames({ ...state.settings,
-    intelName: $('#intelNameInput').value, pfizerName: $('#pfizerNameInput').value });
   const li = parseInt($('#leaveIntelInput').value, 10), lp = parseInt($('#leavePfizerInput').value, 10);
-  if (Number.isFinite(li) && li >= 0) state.settings.leaveAllowanceIntel = li;
-  if (Number.isFinite(lp) && lp >= 0) state.settings.leaveAllowancePfizer = lp;
+  if (isGeneric()) {
+    // Generic settings (names + patterns) are local-only.
+    const draftI = patternDrafts.intel, draftP = patternDrafts.pfizer;
+    if (!draftI || !draftP || draftI.error || draftP.error
+      || !isValidPatternInput(draftI.blocks, draftI.anchor)
+      || !isValidPatternInput(draftP.blocks, draftP.anchor)) {
+      const el = $('#dataStatus');
+      el.textContent = 'Pattern not saved: fix the block notation first (positive = on, negative = off, e.g. 2,-2,3,-2) and set a start date for each shift.';
+      el.classList.add('is-error');
+      return;
+    }
+    state.settings = normalizeGenericSettings({ ...state.settings,
+      intelName: $('#intelNameInput').value, pfizerName: $('#pfizerNameInput').value,
+      leaveAllowanceIntel: Number.isFinite(li) && li >= 0 ? li : state.settings.leaveAllowanceIntel,
+      leaveAllowancePfizer: Number.isFinite(lp) && lp >= 0 ? lp : state.settings.leaveAllowancePfizer,
+      patternIntel: { blocks: draftI.blocks, anchor: draftI.anchor },
+      patternPfizer: { blocks: draftP.blocks, anchor: draftP.anchor } });
+  } else {
+    state.settings = normalizeCalendarNames({ ...state.settings,
+      intelName: $('#intelNameInput').value, pfizerName: $('#pfizerNameInput').value });
+    if (Number.isFinite(li) && li >= 0) state.settings.leaveAllowanceIntel = li;
+    if (Number.isFinite(lp) && lp >= 0) state.settings.leaveAllowancePfizer = lp;
+  }
+  setDataStatus('');
   saveCloudState(); render(); closePanel();
+};
+
+// ---------- Export / import (backup before anything else) ----------
+function setDataStatus(text, isError = false) {
+  const el = $('#dataStatus');
+  el.textContent = text;
+  el.classList.toggle('is-error', isError);
+}
+$('#exportData').onclick = () => {
+  const payload = buildExport({
+    kind: isGeneric() ? 'generic' : 'shared',
+    settings: state.settings, overrides: state.overrides,
+    notes: state.notes, activity: state.activity
+  });
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `shiftly-${payload.kind}-backup-${dayKey(today())}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  setDataStatus(isGeneric()
+    ? 'Generic calendar backup exported.'
+    : 'Shared calendar backup exported — keep it somewhere safe.');
+  toast('Backup exported');
+};
+$('#importData').onclick = () => $('#importFile').click();
+$('#importFile').onchange = async event => {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file) return;
+  let parsed;
+  try { parsed = JSON.parse(await file.text()); }
+  catch (e) { setDataStatus('Import failed: that file is not valid JSON.', true); return; }
+  const result = validateImport(parsed);
+  if (!result.ok) { setDataStatus(`Import failed: ${result.error}`, true); return; }
+  const target = importTarget(result.kind, syncState.signedIn);
+  const counts = `${Object.keys(result.data.overrides).length} edited day(s), ${Object.keys(result.data.notes).length} event(s)`;
+  const what = {
+    'cloud-real': `Replace the shared calendar with this backup (${counts})? It will sync to the other signed-in device.`,
+    'local-real-cache': `Store this shared-calendar backup (${counts}) on this device, replacing the on-device copy? It will not be shown or synced until you sign in.`,
+    'local-generic': `Replace this generic calendar with the backup (${counts})?`,
+    'generic-profile': `Replace the signed-out generic calendar stored on this device (${counts})? Your shared calendar is not affected.`
+  }[target];
+  if (!confirm(what)) { setDataStatus('Import cancelled — nothing changed.'); return; }
+  if (target === 'cloud-real' || target === 'local-generic') {
+    // Active bucket is replaced; settings normalised for its mode.
+    state.settings = target === 'cloud-real'
+      ? normalizeCalendarNames({ leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...result.data.settings })
+      : normalizeGenericSettings(result.data.settings);
+    state.overrides = result.data.overrides;
+    state.notes = result.data.notes;
+    state.activity = result.data.activity;
+    recordActivity([`Imported ${result.kind} backup${result.exportedAt ? ` from ${result.exportedAt.slice(0, 10)}` : ''}`], null);
+    saveCloudState(); // cloud only when signed in + real (guard inside)
+    updateBell(); render();
+    setDataStatus(target === 'cloud-real' ? 'Backup imported and syncing.' : 'Generic backup imported.');
+  } else if (target === 'local-real-cache') {
+    // Signed-out restore of a shared backup: write the real cache keys
+    // only. Nothing is displayed and nothing reaches Firestore.
+    localStorage.setItem('shiftly-settings', JSON.stringify(normalizeCalendarNames({ leaveAllowanceIntel: 25, leaveAllowancePfizer: 25, ...result.data.settings })));
+    localStorage.setItem('shiftly-overrides', JSON.stringify(result.data.overrides));
+    localStorage.setItem('shiftly-notes', JSON.stringify(result.data.notes));
+    localStorage.setItem('shiftly-activity', JSON.stringify(result.data.activity));
+    setDataStatus('Shared backup stored on this device. Sign in with Google to view and sync it.');
+  } else { // generic-profile while signed in
+    localStorage.setItem(GENERIC_PROFILE_KEY, JSON.stringify(normalizeGenericProfile(result.data)));
+    setDataStatus('Generic calendar backup stored. It shows when you sign out; your shared calendar is unchanged.');
+  }
+  toast('Import complete');
 };
 $('#googleSignIn').onclick = signInWithGoogle;
 $('#signOutButton').onclick = signOutUser;
@@ -673,7 +919,7 @@ function openActivity() {
       <span class="activity-avatar">${esc((mine ? 'You' : e.byLabel).trim()[0].toUpperCase())}</span>
       <div><p>${esc(e.text)}</p><small>${esc(mine ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${fresh ? ' · new' : ''}</small></div>
     </div>`;
-  }).join('') : '<p class="sheet-status">No changes yet. Edits you and your partner make will show here.</p>';
+  }).join('') : `<p class="sheet-status">No changes yet.${isGeneric() ? ' Edits on this device will show here.' : ' Edits you and your partner make will show here.'}</p>`;
   openSheet('#activitySheet');
   localStorage.setItem('shiftly-activity-seen-at', new Date().toISOString());
   updateBell();
@@ -694,12 +940,12 @@ function openPlanner() {
   const b = balances();
   const year = today().getUTCFullYear();
   const bridges = bridgeOpportunities(shiftsFor, today(), { months: 6, maxLeave: 3, top: 5 });
-  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => baseShifts(parseKey(k)) });
+  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => activeBaseShifts(parseKey(k)) });
   const balRow = (who, letter) => `<div class="planner-bal">
       ${badge(letter, who, 'leave')}<div><b>${esc(names()[who])}</b><small>${b[who].used} used of ${b[who].allowance} in ${year}</small></div>
       <strong class="${b[who].remaining < 0 ? 'negative' : ''}">${b[who].remaining} left</strong></div>`;
   $('#plannerBody').innerHTML = `
-    ${balRow('intel', 'I')}${balRow('pfizer', 'P')}
+    ${balRow('intel', badgeLetters().intel)}${balRow('pfizer', badgeLetters().pfizer)}
     <p class="bd-head">Best bridge days — next 6 months</p>
     ${bridges.map(x => `<div class="bridge-row">
         <div><b>${fmt(x.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(x.end, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
@@ -756,7 +1002,7 @@ $('#enableNotifs').onclick = async () => {
   if (perm === 'granted') { toast('Notifications on'); registerPushToken(); }
 };
 async function registerPushToken() {
-  if (!FCM_VAPID_KEY || !fb || !firebaseAuth?.currentUser) return;
+  if (!FCM_VAPID_KEY || !fb || !syncState.signedIn) return;
   try {
     const msgMod = await import('https://www.gstatic.com/firebasejs/12.18.0/firebase-messaging.js');
     const messaging = msgMod.getMessaging();
@@ -778,7 +1024,7 @@ function dailyReminders() {
     localStorage.setItem(key, '1');
   }
   const b = balances();
-  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => baseShifts(parseKey(k)) });
+  const warnings = leaveWarnings({ overrides: state.overrides, balances: b, names: names(), baseShiftsFn: k => activeBaseShifts(parseKey(k)) });
   if (warnings.length && 'Notification' in window && Notification.permission === 'granted') localNotify('Leave warning', warnings[0]);
 }
 

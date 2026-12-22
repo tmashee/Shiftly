@@ -8,7 +8,12 @@ import {
   bothOffEffective, normalizeHiddenPeople, togglePerson, isPersonHidden, showBothWorkingWash,
   normalizeCalendarNames, normalizeEventTime,
   shouldFallbackToRedirect, authErrorMessage, syncStatusText,
-  deriveAuthPanelState, createAuthStateController
+  deriveAuthPanelState, createAuthStateController,
+  normalizeGenericProfile, normalizeGenericSettings, genericBaseShifts,
+  genericShiftFor, isValidPatternInput, modeForAuth, shouldWriteCloud,
+  blocksToNotation, blocksToCycle, parseNotation, isValidNotation,
+  patternLength, GENERIC_TEMPLATE_BLOCKS,
+  buildExport, validateImport, importTarget
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -263,8 +268,10 @@ const controller = createAuthStateController({
   onSignedIn: user => events.push(`signed-in:${user.uid}`),
   onSignedOut: () => events.push('signed-out')
 });
-// signed out -> anonymous -> Google (popup result) -> duplicate
-// observer emission -> sign out -> anonymous again.
+// signed out -> anonymous (legacy) -> Google (popup result) ->
+// duplicate observer emission -> sign out -> anonymous again.
+// The cloud listener starts ONLY for the Google user: anonymous and
+// signed-out sessions never touch the shared document.
 controller.handle(null);
 controller.handle(anonUser);
 const completed = controller.handle(googleUser);
@@ -276,12 +283,97 @@ controller.handle(null);
 controller.handle({ uid: 'anon2', isAnonymous: true });
 assert.deepEqual(events, [
   'panel:out', 'listener:stop', 'signed-out',
-  'panel:out', 'listener:stop', 'listener:start:anon1',
+  'panel:out', 'listener:stop',
   'panel:in', 'listener:stop', 'listener:start:g1', 'signed-in:g1',
   'panel:in',
   'panel:out', 'listener:stop', 'signed-out',
-  'panel:out', 'listener:stop', 'listener:start:anon2'
+  'panel:out', 'listener:stop'
 ]);
 assert.equal(controller.current().uid, 'anon2');
+
+// --- Generic signed-out profile ---
+const generic = normalizeGenericProfile(null);
+assert.equal(generic.settings.intelName, 'Shift 1');
+assert.equal(generic.settings.pfizerName, 'Shift 2');
+assert.deepEqual(generic.overrides, {});
+// Default generic template: 28-day alternating blocks, notation form.
+assert.equal(blocksToNotation(GENERIC_TEMPLATE_BLOCKS), '3,-2,2,-3,2,-2,3,-2,2,-3,2,-2');
+assert.equal(patternLength(generic.settings.patternIntel), 28);
+assert.equal(blocksToCycle(GENERIC_TEMPLATE_BLOCKS), 'DDDOONNOOODDOONNNOODDOOONNOO');
+assert.equal(genericShiftFor(parseKey('2026-01-05'), generic.settings.patternIntel), 'day');
+assert.equal(genericShiftFor(parseKey('2026-01-08'), generic.settings.patternIntel), 'off');
+assert.equal(genericShiftFor(parseKey('2026-01-10'), generic.settings.patternIntel), 'night');
+assert.equal(genericShiftFor(parseKey('2026-02-02'), generic.settings.patternIntel), 'day'); // cycle repeats
+assert.equal(genericShiftFor(parseKey('2026-01-04'), generic.settings.patternIntel), 'off'); // before anchor wraps
+// Shift 2 is the same template offset half a cycle: clash + both-off occur.
+const jan = Array.from({ length: 28 }, (_, i) => genericBaseShifts(addDays(parseKey('2026-01-05'), i), generic.settings));
+assert.ok(jan.some(x => x.intel !== 'off' && x.pfizer !== 'off'), 'generic clash days exist');
+assert.ok(jan.some(x => x.intel === 'off' && x.pfizer === 'off'), 'generic both-off days exist');
+// Block notation parsing: D/N types preserved by on-block position.
+const parsed = parseNotation('2,-2,3,-2', GENERIC_TEMPLATE_BLOCKS);
+assert.deepEqual(parsed, [
+  { days: 2, type: 'day' }, { days: 2, type: 'off' },
+  { days: 3, type: 'night' }, { days: 2, type: 'off' }]);
+assert.equal(blocksToNotation(parsed), '2,-2,3,-2');
+assert.equal(parseNotation('2,0,3'), null);
+assert.equal(parseNotation('2,,3'), null);
+assert.equal(parseNotation('two,-2'), null);
+assert.equal(parseNotation(''), null);
+assert.equal(parseNotation('99,-2'), null);
+assert.equal(isValidNotation('2,-2,3,-2'), true);
+assert.equal(isValidNotation('2;-2'), false);
+// Custom blocks + rename survive normalisation; junk falls back to template.
+const custom = normalizeGenericSettings({ intelName: '  Alpha ', patternIntel: { blocks: parsed, anchor: '2026-02-02' } });
+assert.equal(custom.intelName, 'Alpha');
+assert.deepEqual(custom.patternIntel.blocks, parsed);
+assert.equal(normalizeGenericSettings({ patternIntel: { blocks: [{ days: 0, type: 'day' }], anchor: 'nope' } }).patternIntel.anchor, '2026-01-05');
+// Legacy cycle-string patterns convert to blocks.
+assert.deepEqual(
+  normalizeGenericSettings({ patternIntel: { cycle: 'DDOO', anchor: '2026-02-02' } }).patternIntel.blocks,
+  [{ days: 2, type: 'day' }, { days: 2, type: 'off' }]);
+assert.equal(isValidPatternInput(parsed, '2026-01-05'), true);
+assert.equal(isValidPatternInput([], '2026-01-05'), false);
+assert.equal(isValidPatternInput(parsed, '2026-13-01'), false);
+
+// --- Data-safety guards: signed-out never writes/reads cloud ---
+assert.equal(modeForAuth(null), 'generic');
+assert.equal(modeForAuth({ uid: 'a', isAnonymous: true }), 'generic');
+assert.equal(modeForAuth(googleUser), 'real');
+assert.equal(shouldWriteCloud({ signedIn: false, mode: 'generic' }), false);
+assert.equal(shouldWriteCloud({ signedIn: false, mode: 'real' }), false);
+assert.equal(shouldWriteCloud({ signedIn: true, mode: 'generic' }), false); // generic can never upload
+assert.equal(shouldWriteCloud({ signedIn: true, mode: 'real' }), true);
+
+// --- Export / import round-trip + validation ---
+const backup = buildExport({
+  kind: 'shared', exportedAt: '2026-12-22T04:00:00.000Z',
+  settings: { intelName: 'Intel', pfizerName: 'Pfizer', leaveAllowanceIntel: 25 },
+  overrides: { '2026-12-25': { intel: 'leave' }, 'bad-key': { intel: 'day' }, '2026-12-26': { intel: 'bogus' } },
+  notes: { '2026-12-25': { title: 'Lunch', time: '13:00', evil: 'x' } },
+  activity: [{ id: '1', at: '2026-12-22T00:00:00Z', byId: 'me', byLabel: 'Me', text: 'hi', dateKey: '2026-12-25' }]
+});
+const roundTrip = validateImport(JSON.parse(JSON.stringify(backup)));
+assert.equal(roundTrip.ok, true);
+assert.equal(roundTrip.kind, 'shared');
+assert.deepEqual(roundTrip.data.overrides, { '2026-12-25': { intel: 'leave' } }); // junk sanitised out
+assert.deepEqual(roundTrip.data.notes, { '2026-12-25': { title: 'Lunch', time: '13:00' } });
+assert.equal(roundTrip.data.activity.length, 1);
+assert.equal(validateImport(null).ok, false);
+assert.equal(validateImport({ format: 'other' }).ok, false);
+assert.equal(validateImport({ ...backup, version: 99 }).ok, false);
+assert.equal(validateImport({ ...backup, kind: 'mystery' }).ok, false);
+assert.equal(validateImport({ ...backup, data: null }).ok, false);
+assert.equal(validateImport({ ...backup, data: { settings: [] } }).ok, false);
+assert.equal(buildExport({ kind: 'generic' }).kind, 'generic');
+// Import routing can never land in the wrong profile.
+assert.equal(importTarget('shared', true), 'cloud-real');
+assert.equal(importTarget('shared', false), 'local-real-cache');
+assert.equal(importTarget('generic', false), 'local-generic');
+assert.equal(importTarget('generic', true), 'generic-profile');
+
+// Sign-in restores real names; sign-out returns to generic names.
+assert.equal(normalizeCalendarNames({ intelName: 'Int', pfizerName: 'Pfi' }).intelName, 'Intel');
+assert.equal(normalizeGenericProfile({ settings: { intelName: 'Intel' } }).settings.intelName, 'Intel'); // user rename kept, but default is generic
+assert.equal(normalizeGenericProfile({}).settings.pfizerName, 'Shift 2');
 
 console.log('features.test.mjs: all assertions passed (bridges:', bridges.map(b => `${dayKey(b.start)} ${b.days}d/${b.leaveDays}L`).join(', '), ')');

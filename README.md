@@ -16,6 +16,8 @@ It is a static web app: there is no build step or application server. The calend
 - Navigate by month, jump to today, or swipe across the calendar on touch devices.
 - Install the app as a standalone progressive web app on supported browsers.
 - Sign in with Google to sync (rules restrict the shared calendar to the two allowlisted accounts). Tap the Intel/Pfizer hero tile to show/hide that person's shifts.
+- Signed out, Shiftly shows a **generic calendar** (Shift 1 / Shift 2, badges 1/2) with editable repeating patterns in block notation (positive = on, negative = off, e.g. `2,-2,3,-2`; tap a block to switch Day/Night/Off, adjust lengths, add/remove blocks, set the start date, live preview). Generic data is stored only on the device in a separate profile — it is never written to Firestore and never overwrites the cached shared calendar. Signing in restores the real calendar exactly; signing out returns to the generic one.
+- Export/import: account panel buttons download a JSON backup of the full calendar state (names, overrides, events, leave allowances, activity) and restore it after validation and confirmation. Signed-in imports replace the shared calendar and sync; a shared backup imported while signed out is stored on-device only until sign-in.
 - Activity feed (bell icon): every edit records who changed what and when, stored in the shared document (latest 100); unread partner changes are badged and highlighted. Day sheet shows "Last edited by".
 - Both-off finder: next day off together with countdown, upcoming list, and a warning for long both-working stretches.
 - Leave planner: per-person annual leave allowance/balance (editable in the account panel; marking Annual leave deducts), best bridge-day opportunities for the next 6 months, and clash/wasted-leave warnings.
@@ -39,7 +41,6 @@ The Firebase web configuration is defined near the top of [`app.js`](app.js) and
 
 1. Create a Firebase project and register a Web app.
 2. Replace the `firebaseConfig` object in `app.js` with the configuration for that app.
-3. Enable **Authentication > Sign-in method > Anonymous**.
 4. Enable **Authentication > Sign-in method > Google**.
 5. Create a Firestore database.
 6. Publish [`firestore.rules`](firestore.rules).
@@ -56,7 +57,7 @@ The document contains schedule settings (including leave allowances and any FCM 
 ### Access model
 
 - Only the two Google accounts allowlisted in `firestore.rules` can read or write `shared/schedule`; everyone else (including anonymous sign-ins) is denied, as is every other document.
-- Signed out, the app works from on-device data; each person signs in with Google once to sync.
+- Signed-in saves go to the Firestore `shared/schedule` document. Signed out, the app shows the generic local calendar and makes no cloud reads or writes at all (no anonymous session); each person signs in with Google once to see and sync the shared calendar.
 
 The Firebase web configuration is necessarily visible to browsers. Protect the project with Firebase Authentication and Firestore Security Rules; do not put server credentials or service-account keys in this repository.
 
@@ -65,17 +66,17 @@ The Firebase web configuration is necessarily visible to browsers. Protect the p
 The account panel always shows the exact state — "Not signed in — on-device only", "Signed in · Syncing…", or "Signed in · Synced HH:MM" — and any sign-in failure is shown inline with its Firebase error code. Common causes:
 
 - **`auth/unauthorized-domain`** — the site's hostname is not allowlisted. In the Firebase console go to **Authentication > Settings > Authorized domains** and add both the production hostname (e.g. `tmashee.github.io`) and `localhost` for local testing.
-- **`auth/operation-not-allowed`** — the Google provider is off. Enable **Authentication > Sign-in method > Google** (and **Anonymous**, which the app uses before sign-in).
+- **`auth/operation-not-allowed`** — the Google provider is off. Enable **Authentication > Sign-in method > Google**. (Anonymous sign-in is not used.)
 - **`auth/popup-blocked` / popup does nothing on iPhone** — iOS Safari and in-app browsers often block auth popups. The app automatically falls back to a full-page redirect to Google and completes sign-in on return; just tap **Continue with Google** again if the first attempt is blocked.
-- **A second Google popup appears** — older builds linked the anonymous session to Google, which could demand a second sign-in and hang. Current builds sign in directly (the anonymous session is replaced), so exactly one Google popup/redirect happens, and the panel follows `onAuthStateChanged` immediately.
+- **A second Google popup appears** — older builds linked an anonymous session to Google, which could demand a second sign-in and hang. Current builds sign in directly with no anonymous session, so exactly one Google popup/redirect happens, and the panel follows `onAuthStateChanged` immediately.
 - **`auth/network-request-failed`** — no connection to Google; check the network and retry.
 - **Installed to the iOS Home Screen** — sign in once in Safari first if the installed app keeps returning signed out, then open the Home Screen app and sign in there; iOS keeps web-app storage separate from Safari's. The sync line in the account panel tells you definitively whether that copy is signed in and synced.
 
 ## Data and offline behavior
 
-Schedule settings, date overrides, notes, calendar visibility, and theme preference are also stored in the browser's `localStorage`. This allows the UI to load immediately and preserves device preferences between visits.
+The shared calendar (settings, overrides, notes, activity) is cached in `localStorage` under its original keys so the UI loads immediately; the signed-out generic calendar lives under a separate `shiftly-generic-profile` key. The two never overwrite each other.
 
-Cloud sync requires a working Firebase connection. If a user is anonymous, changes remain local until they sign in with Google and can be saved to the shared document.
+Cloud sync requires Google sign-in and a working Firebase connection. Signed-out changes stay in the generic profile on the device and are never uploaded.
 
 ## Deploy
 
@@ -107,7 +108,7 @@ Publishing needs the Firebase project owner's account (it cannot be done from th
 - Firebase console > Firestore Database > Rules: paste the contents of `firestore.rules` and click **Publish**, or
 - with the Firebase CLI logged in as the project owner: `firebase deploy --only firestore:rules` (uses `firebase.json`).
 
-Until the new rules are published, the old rules remain live: any authenticated user can read the shared calendar and any Google account can write it. After publishing, anonymous reads stop working — both people sign in with Google once, and signed-out devices keep working from on-device data.
+Until the new rules are published, the old rules remain live: any authenticated user can read the shared calendar and any Google account can write it. After publishing, only the two allowlisted Google accounts can read or write it — both people sign in with Google once, and signed-out devices show the generic local calendar.
 
 ## Notifications
 
