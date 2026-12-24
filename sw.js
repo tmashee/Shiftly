@@ -1,14 +1,14 @@
-// Shiftly service worker — v18.
+// Shiftly service worker — v19.
 // The v11 worker was cache-first for everything, including index.html,
 // with unversioned asset URLs: after the PR #3 merge it served the new
 // HTML shell with stale styles/scripts, leaving a broken page. This
 // worker is network-first for navigations/HTML, cache-first only for
-// versioned (?v=18) assets, activates immediately (skipWaiting +
+// versioned (?v=19) assets, activates immediately (skipWaiting +
 // clients.claim) and deletes every old cache on activate, so a client
 // stuck on the broken shell recovers on its next load.
-const CACHE = 'shiftly-v18';
-const ASSETS = ['./', './index.html', './styles.css?v=18', './app.js?v=18',
-  './shifts.js?v=18', './features.js?v=18', './manifest.json', './icon.svg'];
+const CACHE = 'shiftly-v19';
+const ASSETS = ['./', './index.html', './styles.css?v=19', './app.js?v=19',
+  './shifts.js?v=19', './features.js?v=19', './manifest.json', './icon.svg'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE)
     .then(cache => cache.addAll(ASSETS))

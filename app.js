@@ -1,4 +1,4 @@
-import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=18';
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=19';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
   leaveBalance, bridgeOpportunities,
@@ -11,7 +11,7 @@ import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, l
   genericBaseShifts, genericShiftFor, isValidPatternInput, modeForAuth, shouldWriteCloud,
   blocksToNotation, parseNotation, patternLength,
   buildExport, validateImport, importTarget,
-  badgeState, isEditedDay } from './features.js?v=18';
+  badgeState, isEditedDay } from './features.js?v=19';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
