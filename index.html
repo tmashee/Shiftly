@@ -68,7 +68,7 @@
 <div id="toast" class="toast is-hidden" role="status"></div>
 
 <div id="sheetScrim2" class="sheet-scrim is-hidden"></div>
-<section id="menuSheet" class="day-sheet is-hidden" role="dialog" aria-modal="true" aria-label="Menu">
+<section id="menuSheet" class="day-sheet tabbed-sheet is-hidden" role="dialog" aria-modal="true" aria-label="Menu">
   <div class="sheet-handle"></div>
   <div class="sheet-topline">
     <div><p class="overline" id="activityOverline">THIS DEVICE</p><h2>Menu</h2></div>
@@ -117,11 +117,15 @@
   </div>
 </section>
 
-<section id="upcomingSheet" class="day-sheet is-hidden" role="dialog" aria-modal="true" aria-label="Upcoming clash and both-off days">
+<section id="upcomingSheet" class="day-sheet tabbed-sheet is-hidden" role="dialog" aria-modal="true" aria-label="Upcoming clash and both-off days">
   <div class="sheet-handle"></div>
   <div class="sheet-topline">
     <div><p class="overline">UPCOMING</p><h2>Clashes &amp; days off</h2></div>
     <button id="upcomingClose" class="close-button" type="button" aria-label="Close">×</button>
+  </div>
+  <div class="sheet-tabs" role="tablist" aria-label="Upcoming sections">
+    <button type="button" role="tab" data-upcoming-tab="clashes" aria-selected="true">Clashes</button>
+    <button type="button" role="tab" data-upcoming-tab="off" aria-selected="false">Off days together</button>
   </div>
   <div id="upcomingBody" class="sheet-body"></div>
 </section>

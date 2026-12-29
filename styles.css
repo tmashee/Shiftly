@@ -234,6 +234,15 @@ nav[aria-label="Main"]{position:fixed;bottom:calc(12px + env(safe-area-inset-bot
   box-shadow:0 -16px 48px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08);
   animation:sheetUp .22s ease}
 @keyframes sheetUp{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
+/* Tabbed sheets (Menu, Clashes) sit at one fixed height on both
+   tabs so switching tabs never makes the sheet jump. 82dvh sits
+   between the two old content heights: the shorter tab is not
+   left with a tall empty tail, the longer one scrolls inside.
+   Handle, title/close and tab bar stay put; only the body scrolls. */
+.tabbed-sheet{height:82dvh}
+.tabbed-sheet .sheet-handle,.tabbed-sheet .sheet-topline,
+.tabbed-sheet .sheet-tabs{flex:none}
+.tabbed-sheet .sheet-body{flex:1}
 .sheet-handle{width:38px;height:5px;margin:4px auto 16px;border-radius:4px;background:rgba(255,255,255,.45);
   padding:10px 40px;background-clip:content-box;touch-action:none}
 .sheet-topline{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 20px;flex:none}

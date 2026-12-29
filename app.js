@@ -541,12 +541,9 @@ function openUpcoming() {
       <small>Both off</small></span>
       <b class="upcoming-count">${countdownLabel(t, d)}</b></button>`;
   // Two tabs instead of one long list. Activity and the leave
-  // planner live in the Menu now, not in here.
+  // planner live in the Menu now, not in here. The tab bar sits
+  // outside the scrolling body (index.html) so it stays put.
   $('#upcomingBody').innerHTML = `
-    <div class="sheet-tabs" role="tablist" aria-label="Upcoming sections">
-      <button type="button" role="tab" data-upcoming-tab="clashes" aria-selected="true">Clashes</button>
-      <button type="button" role="tab" data-upcoming-tab="off" aria-selected="false">Off days together</button>
-    </div>
     <div data-upcoming-panel="clashes">
       ${stretchWarn ? `<p class="bd-warn">⚠ Both working ${stretchWarn.length} days in a row, ${fmt(stretchWarn.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(stretchWarn.end, { weekday: 'short', day: 'numeric', month: 'short' })}.</p>` : ''}
       ${clashes.length ? clashes.map(clashRow).join('') : '<p class="sheet-status">No clash days in the next year.</p>'}
@@ -554,11 +551,15 @@ function openUpcoming() {
     <div data-upcoming-panel="off" class="is-hidden">
       ${offs.length ? offs.map(offRow).join('') : '<p class="sheet-status">None found in the next year.</p>'}
     </div>`;
+  document.querySelectorAll('[data-upcoming-tab]').forEach(x =>
+    x.setAttribute('aria-selected', x.dataset.upcomingTab === 'clashes'));
+  $('#upcomingBody').scrollTop = 0;
   openSheet('#upcomingSheet');
   document.querySelectorAll('[data-upcoming-tab]').forEach(tab => tab.onclick = () => {
     document.querySelectorAll('[data-upcoming-tab]').forEach(x => x.setAttribute('aria-selected', x === tab));
     document.querySelectorAll('[data-upcoming-panel]').forEach(panel =>
       panel.classList.toggle('is-hidden', panel.dataset.upcomingPanel !== tab.dataset.upcomingTab));
+    $('#upcomingBody').scrollTop = 0;
   });
   // Tapping a listed date selects it and updates the top section,
   // same as tapping the calendar. Edit is Edit day / tap again.
@@ -1006,6 +1007,7 @@ function openMenu(tab = 'activity') {
     x.setAttribute('aria-selected', x.dataset.menuTab === tab));
   $('#activityBody').classList.toggle('is-hidden', tab !== 'activity');
   $('#plannerBody').classList.toggle('is-hidden', tab !== 'planner');
+  $(tab === 'planner' ? '#plannerBody' : '#activityBody').scrollTop = 0;
   openSheet('#menuSheet');
 }
 document.querySelectorAll('[data-menu-tab]').forEach(tab =>
