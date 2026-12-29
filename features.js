@@ -5,7 +5,7 @@
 // effective shifts { intel, pfizer } including overrides/leave.
 import { DAY, NIGHT, OFF, addDays, dayKey, diffDays } from './shifts.js';
 
-export const ACTIVITY_CAP = 10;
+export const ACTIVITY_CAP = 5;
 
 export const SHIFT_LABELS = {
   day: 'Day', night: 'Night', off: 'Off', unknown: 'Unknown',
@@ -168,10 +168,23 @@ export function leaveUsedInYear(overrides, who, year) {
   return Object.entries(overrides || {})
     .filter(([k, v]) => k.startsWith(`${year}-`) && v && v[who] === 'leave').length;
 }
+// Allowance is per calendar year: only leave overrides dated in
+// `year` count, so used leave resets clean on 1 Jan with no
+// automatic carry-over (the allowance itself is edited in Settings
+// if leave is carried over manually).
 export function leaveBalance(allowance, overrides, who, year) {
   const used = leaveUsedInYear(overrides, who, year);
-  const total = Number.isFinite(+allowance) ? +allowance : 0;
+  const total = Number.isFinite(+allowance) ? Math.max(0, +allowance) : 0;
   return { allowance: total, used, remaining: total - used };
+}
+
+// Undo guard: an edit may only be undone while the day still holds
+// exactly the state that edit saved. If the other person changed the
+// same day in the meantime, undoing would silently overwrite their
+// change, so the caller must skip the undo instead.
+const sameDayPart = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+export function canUndoDay({ currentOverride, currentNote, afterOverride, afterNote } = {}) {
+  return sameDayPart(currentOverride, afterOverride) && sameDayPart(currentNote, afterNote);
 }
 
 // Bridge opportunities: windows of M consecutive days that become

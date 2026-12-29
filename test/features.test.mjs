@@ -14,7 +14,7 @@ import {
   blocksToNotation, blocksToCycle, parseNotation, isValidNotation,
   patternLength, GENERIC_TEMPLATE_BLOCKS,
   buildExport, validateImport, importTarget,
-  badgeState, isEditedDay
+  badgeState, isEditedDay, canUndoDay, ACTIVITY_CAP
 } from '../features.js';
 
 const names = { intel: 'Intel', pfizer: 'Pfizer' };
@@ -36,10 +36,11 @@ assert.deepEqual(
 assert.deepEqual(
   diffDayChanges({ dateLabel: 'Fri 25 Dec', names, before: {}, after: {}, reset: true }),
   ['Reset Fri 25 Dec to the pattern']);
-// Activity feed keeps only the latest 10 entries.
-assert.equal(capActivity(Array.from({ length: 150 }, (_, i) => ({ id: i }))).length, 10);
+// Activity feed keeps only the latest 5 entries.
+assert.equal(ACTIVITY_CAP, 5);
+assert.equal(capActivity(Array.from({ length: 150 }, (_, i) => ({ id: i }))).length, 5);
 assert.deepEqual(capActivity(Array.from({ length: 15 }, (_, i) => ({ id: i }))).map(e => e.id),
-  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // newest first, oldest trimmed
+  [0, 1, 2, 3, 4]); // newest first, oldest trimmed
 assert.equal(capActivity([{ id: 1 }]).length, 1);
 
 const feed = [
@@ -128,6 +129,29 @@ assert.equal(leaveUsedInYear(overrides, 'intel', 2027), 2);
 assert.deepEqual(leaveBalance(25, overrides, 'intel', 2027), { allowance: 25, used: 2, remaining: 23 });
 assert.equal(leaveBalance(1, overrides, 'intel', 2027).remaining, -1);
 assert.equal(leaveBalance(undefined, overrides, 'pfizer', 2027).remaining, -1);
+assert.equal(leaveBalance(-3, overrides, 'intel', 2027).allowance, 0); // clamped, never negative
+
+// New-year reset: used leave counts only its own calendar year.
+// 31 Dec 2026 leave belongs to 2026; 1 Jan 2027 starts clean, and
+// unused 2026 allowance does NOT carry over automatically.
+const boundary = {
+  '2026-12-30': { intel: 'leave', pfizer: 'leave' },
+  '2026-12-31': { intel: 'leave' },
+  '2027-01-01': { intel: 'leave', pfizer: 'leave' },
+  '2027-01-02': { intel: 'hospital' }, // not leave, never deducts
+  '2027-01-03': { intel: 'overtime' }
+};
+assert.deepEqual(leaveBalance(25, boundary, 'intel', 2026), { allowance: 25, used: 2, remaining: 23 });
+assert.deepEqual(leaveBalance(25, boundary, 'intel', 2027), { allowance: 25, used: 1, remaining: 24 });
+assert.deepEqual(leaveBalance(25, boundary, 'pfizer', 2026), { allowance: 25, used: 1, remaining: 24 });
+assert.deepEqual(leaveBalance(25, boundary, 'pfizer', 2027), { allowance: 25, used: 1, remaining: 24 });
+// Heavy use last year does not reduce this year; light use last
+// year does not inflate this year (no carry-over either way).
+const heavyLastYear = Object.fromEntries(
+  Array.from({ length: 20 }, (_, i) => [`2026-06-${String(i + 1).padStart(2, '0')}`, { intel: 'leave' }]));
+assert.equal(leaveBalance(25, heavyLastYear, 'intel', 2026).remaining, 5);
+assert.equal(leaveBalance(25, heavyLastYear, 'intel', 2027).remaining, 25);
+assert.equal(leaveBalance(25, {}, 'intel', 2027).remaining, 25);
 
 // --- Bridge opportunities ---
 const bridges = bridgeOpportunities(noOverrides, parseKey('2027-01-01'), { months: 6, maxLeave: 3, top: 5 });
@@ -400,3 +424,32 @@ assert.equal(isEditedDay({}, { title: 'Dentist' }), true);
 assert.equal(isEditedDay({}, null), false);
 assert.equal(isEditedDay(null, null), false);
 assert.equal(isEditedDay({ intel: '' }, undefined), false);
+
+// --- Undo guard ---
+// Undo is allowed only while the day still holds exactly what the
+// edit saved. A partner change in between blocks the undo.
+assert.equal(canUndoDay({
+  currentOverride: { intel: 'leave' }, currentNote: null,
+  afterOverride: { intel: 'leave' }, afterNote: null
+}), true);
+assert.equal(canUndoDay({
+  currentOverride: null, currentNote: null,
+  afterOverride: null, afterNote: null
+}), true);
+assert.equal(canUndoDay({ // partner changed the other person meanwhile
+  currentOverride: { intel: 'leave', pfizer: 'overtime' }, currentNote: null,
+  afterOverride: { intel: 'leave' }, afterNote: null
+}), false);
+assert.equal(canUndoDay({ // partner changed the same person meanwhile
+  currentOverride: { intel: 'hospital' }, currentNote: null,
+  afterOverride: { intel: 'leave' }, afterNote: null
+}), false);
+assert.equal(canUndoDay({ // note edited meanwhile
+  currentOverride: { intel: 'leave' }, currentNote: { title: 'Changed' },
+  afterOverride: { intel: 'leave' }, afterNote: null
+}), false);
+assert.equal(canUndoDay({
+  currentOverride: { intel: 'leave' }, currentNote: { title: 'Dentist' },
+  afterOverride: { intel: 'leave' }, afterNote: { title: 'Dentist' }
+}), true);
+console.log('features.test.mjs: activity-cap, leave-reset and undo-guard assertions passed');

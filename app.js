@@ -1,4 +1,4 @@
-import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=19';
+import { DAY, NIGHT, OFF, UNKNOWN, utcDate, parseKey, dayKey, addDays, baseShifts, bothWorking, bothOff, pfizerIsProjection } from './shifts.js?v=20';
 import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, lastEditForDay,
   upcomingBothOff, upcomingClashes, clashStretches, nextClash, countdownLabel, bothWorkingStretch, shiftLabel,
   leaveBalance, bridgeOpportunities,
@@ -11,7 +11,7 @@ import { diffDayChanges, makeActivityEntry, capActivity, unreadPartnerEntries, l
   genericBaseShifts, genericShiftFor, isValidPatternInput, modeForAuth, shouldWriteCloud,
   blocksToNotation, parseNotation, patternLength,
   buildExport, validateImport, importTarget,
-  badgeState, isEditedDay } from './features.js?v=19';
+  badgeState, isEditedDay, canUndoDay } from './features.js?v=20';
 // FCM web-push: paste the Web Push (VAPID) public key from Firebase console
 // (Project settings > Cloud Messaging > Web configuration) here to enable
 // token registration. Closed-app push also needs a sender (Cloud Function).
@@ -133,7 +133,7 @@ function activateMode(nextMode) {
   state.overrides = bucket.overrides;
   state.notes = bucket.notes;
   state.activity = bucket.activity;
-  updateBell();
+  updateMenuBadge();
   renderChrome();
   render();
 }
@@ -142,12 +142,12 @@ function recordActivity(lines, dk) {
   const at = new Date().toISOString();
   const entries = lines.map(text => makeActivityEntry({ at, byId: myId(), byLabel: myLabel(), text, dateKey: dk }));
   state.activity = capActivity([...entries, ...state.activity]);
-  updateBell();
+  updateMenuBadge();
 }
 function seenAt() { return localStorage.getItem('shiftly-activity-seen-at'); }
-function updateBell() {
+function updateMenuBadge() {
   const n = unreadPartnerEntries(state.activity, myId(), seenAt()).length;
-  const badge = $('#bellBadge');
+  const badge = $('#menuBadge');
   badge.textContent = n > 9 ? '9+' : String(n);
   badge.classList.toggle('is-hidden', n === 0);
 }
@@ -216,7 +216,7 @@ function applyCloudData(data) {
     state.activity = capActivity(merged);
     const partnerFresh = fresh.filter(e => e.byId !== myId());
     if (partnerFresh.length && known.size) onPartnerActivity(partnerFresh);
-    updateBell();
+    updateMenuBadge();
   }
   if (data.syncMeta) {
     const at = new Date(data.syncMeta.updatedAt);
@@ -397,8 +397,10 @@ const editedDot = key => isEditedDay(state.overrides[key], state.notes[key])
 function monthStart(date) { return utcDate(date.getUTCFullYear(), date.getUTCMonth() + 1, 1); }
 function weekStart(date) { return addDays(date, -((date.getUTCDay() + 6) % 7)); }
 function statusText(shifts) {
-  return bothWorking(shifts) ? 'Both working' : bothOff(shifts) ? 'Both off' : 'One working, one off';
+  return bothWorkingEffective(shifts) ? 'Both working' : bothOffEffective(shifts) ? 'Both off' : 'One working, one off';
 }
+// Short status for the hero tiles, so "Leave · edited" fits one line.
+const shortLabel = t => ({ day: 'Day shift', night: 'Night shift', off: 'Off', unknown: 'Not in calendar data', leave: 'Leave', hospital: 'Hospital', overtime: 'Overtime' })[t] || t;
 
 function cellHtml(date, otherMonth) {
   const key = dayKey(date);
@@ -423,11 +425,11 @@ function renderMonth() {
 function dayRowHtml(date, whenHtml) {
   const key = dayKey(date);
   const shifts = shiftsFor(date);
-  const tag = bothWorking(shifts) ? '<span class="tag">Both working</span>'
-    : bothOff(shifts) ? '<span class="tag off-tag">Both off</span>' : '';
+  const tag = bothWorkingEffective(shifts) ? '<span class="tag">Both working</span>'
+    : bothOffEffective(shifts) ? '<span class="tag off-tag">Both off</span>' : '';
   return `<button type="button" class="day-row ${showBothWorkingWash(shifts, state.hiddenPeople) ? 'both' : ''} ${key === dayKey(today()) ? 'today' : ''} ${key === dayKey(state.selected) ? 'selected' : ''}" data-date="${key}">
     <span class="when">${whenHtml}</span>${badges(shifts)}
-    <span class="what"><span class="${isPersonHidden(state.hiddenPeople, 'intel') ? 'person-hidden' : ''}">${label(shifts.intel)}</span> / <span class="${isPersonHidden(state.hiddenPeople, 'pfizer') ? 'person-hidden' : ''}">${label(shifts.pfizer)}</span></span>
+    <span class="what"><span class="${isPersonHidden(state.hiddenPeople, 'intel') ? 'person-hidden' : ''}">${shortLabel(shifts.intel)}</span> / <span class="${isPersonHidden(state.hiddenPeople, 'pfizer') ? 'person-hidden' : ''}">${shortLabel(shifts.pfizer)}</span></span>
     ${editedDot(key)}${tag}</button>`;
 }
 function renderWeek() {
@@ -474,7 +476,7 @@ function renderHero() {
     : dayKey(clash.date) === dayKey(today())
       ? `Clash <b>today${clash.stretch && clash.stretch.length > 1 ? ` · ${clash.stretch.length}-day stretch` : ''}</b>`
       : `Next clash <b>${fmt(clash.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${countdownLabel(today(), clash.date)}</b>`;
-  const statusCls = bothOff(shifts) ? 'both-off' : bothWorking(shifts) ? 'both-work' : '';
+  const statusCls = bothOffEffective(shifts) ? 'both-off' : bothWorkingEffective(shifts) ? 'both-work' : '';
   const noteText = [note.title, note.time, note.location, note.text].filter(Boolean).join(' · ');
   $('#hero').innerHTML = `
     <div class="hero-top">
@@ -482,24 +484,31 @@ function renderHero() {
         <p class="hero-date">${key === dayKey(today()) ? 'Today · ' : ''}${fmt(date, { weekday: 'short', day: 'numeric', month: 'short' })}</p>
         <p class="hero-meta">${fmt(date, { year: 'numeric' })}${!isGeneric() && pfizerIsProjection(date) ? ' · Pfizer is a pattern projection' : ''}${isGeneric() ? ' · Generic calendar — sign in for your shared calendar' : ''}</p>
       </div>
-      <span class="hero-status ${statusCls}">${statusText(shifts)}</span>
+      <div class="hero-side">
+        <span class="hero-status ${statusCls}">${statusText(shifts)}</span>
+        <button type="button" class="hero-edit" id="heroEdit" aria-label="Edit ${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}">Edit day</button>
+      </div>
     </div>
     <div class="hero-shifts">
       ${[['intel', badgeLetters().intel], ['pfizer', badgeLetters().pfizer]].map(([who, letter]) => {
         const hidden = isPersonHidden(state.hiddenPeople, who);
         return `<button type="button" class="hero-shift ${shifts[who]}${hidden ? ' is-person-hidden' : ''}" data-toggle-person="${who}"
         aria-pressed="${!hidden}" aria-label="${hidden ? 'Show' : 'Hide'} ${esc(state.settings[who + 'Name'])} shifts on the calendar">
-        ${badge(letter, who, shifts[who])}<span class="hero-shift-text"><b>${esc(state.settings[who + 'Name'])}</b><span>${hidden ? 'Hidden — tap to show' : `${label(shifts[who])}${override[who] ? ' · edited' : ''}`}</span></span><span class="hero-eye" aria-hidden="true">${hidden ? EYE_OFF_SVG : EYE_SVG}</span>
+        ${badge(letter, who, shifts[who])}<span class="hero-shift-text"><b>${esc(state.settings[who + 'Name'])}</b><span>${hidden ? 'Hidden — tap to show' : `${shortLabel(shifts[who])}${override[who] ? ' · edited' : ''}`}</span></span><span class="hero-eye" aria-hidden="true">${hidden ? EYE_OFF_SVG : EYE_SVG}</span>
       </button>`;
       }).join('')}
     </div>
     ${noteText ? `<p class="hero-note"><strong>NOTE</strong>${esc(noteText)}</p>` : ''}
     <button type="button" class="hero-summary" id="heroSummary" aria-haspopup="dialog" aria-label="Upcoming clash days and days off together">
       <span><b>${bothWorkCount}</b> clash day${bothWorkCount === 1 ? '' : 's'}</span>
-      <span>${clashWhen} ▸</span>
+      <span class="hero-summary-when">${clashWhen}</span>
+      <span class="see-all">See all</span>
     </button>`;
   $('#heroSummary').onclick = openUpcoming;
-  // Tapping Intel/Pfizer shows/hides that person; tapping a date edits.
+  $('#heroEdit').onclick = () => openDaySheet(state.selected);
+  // Tapping Intel/Pfizer shows/hides that person. Tapping a date
+  // selects it (top section updates); tapping the selected date
+  // again, or Edit day above, opens the editor.
   document.querySelectorAll('[data-toggle-person]').forEach(el => el.onclick = () => {
     state.hiddenPeople = togglePerson(state.hiddenPeople, el.dataset.togglePerson);
     localStorage.setItem('shiftly-hidden-people', JSON.stringify(state.hiddenPeople));
@@ -531,35 +540,44 @@ function openUpcoming() {
       <span class="upcoming-when"><b>${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
       <small>Both off</small></span>
       <b class="upcoming-count">${countdownLabel(t, d)}</b></button>`;
+  // Two tabs instead of one long list. Activity and the leave
+  // planner live in the Menu now, not in here. The tab bar sits
+  // outside the scrolling body (index.html) so it stays put.
   $('#upcomingBody').innerHTML = `
-    <p class="bd-head">Clash days — both working</p>
-    ${stretchWarn ? `<p class="bd-warn">⚠ Both working ${stretchWarn.length} days in a row, ${fmt(stretchWarn.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(stretchWarn.end, { weekday: 'short', day: 'numeric', month: 'short' })}.</p>` : ''}
-    ${clashes.length ? clashes.map(clashRow).join('') : '<p class="sheet-status">No clash days in the next year.</p>'}
-    <p class="bd-head">Days off together</p>
-    ${offs.length ? offs.map(offRow).join('') : '<p class="sheet-status">None found in the next year.</p>'}
-    <div class="bd-actions">
-      <button type="button" id="openPlanner">Leave planner</button>
-      <button type="button" id="openActivity2">Activity</button>
+    <div data-upcoming-panel="clashes">
+      ${stretchWarn ? `<p class="bd-warn">⚠ Both working ${stretchWarn.length} days in a row, ${fmt(stretchWarn.start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmt(stretchWarn.end, { weekday: 'short', day: 'numeric', month: 'short' })}.</p>` : ''}
+      ${clashes.length ? clashes.map(clashRow).join('') : '<p class="sheet-status">No clash days in the next year.</p>'}
+    </div>
+    <div data-upcoming-panel="off" class="is-hidden">
+      ${offs.length ? offs.map(offRow).join('') : '<p class="sheet-status">None found in the next year.</p>'}
     </div>`;
+  document.querySelectorAll('[data-upcoming-tab]').forEach(x =>
+    x.setAttribute('aria-selected', x.dataset.upcomingTab === 'clashes'));
+  $('#upcomingBody').scrollTop = 0;
   openSheet('#upcomingSheet');
+  document.querySelectorAll('[data-upcoming-tab]').forEach(tab => tab.onclick = () => {
+    document.querySelectorAll('[data-upcoming-tab]').forEach(x => x.setAttribute('aria-selected', x === tab));
+    document.querySelectorAll('[data-upcoming-panel]').forEach(panel =>
+      panel.classList.toggle('is-hidden', panel.dataset.upcomingPanel !== tab.dataset.upcomingTab));
+    $('#upcomingBody').scrollTop = 0;
+  });
+  // Tapping a listed date selects it and updates the top section,
+  // same as tapping the calendar. Edit is Edit day / tap again.
   document.querySelectorAll('[data-upcoming-date]').forEach(el => el.onclick = () => {
     closeSheets2();
     state.selected = parseKey(el.dataset.upcomingDate);
     state.cursor = state.selected;
     render();
-    openDaySheet(state.selected);
   });
-  $('#openPlanner').onclick = () => { closeSheets2(); openPlanner(); };
-  $('#openActivity2').onclick = () => { closeSheets2(); openActivity(); };
 }
 
 // ---------- Day sheet (tap a date, or the + button) ----------
 let sheetDraft = null;
 function segHtml(who, current) {
-  const main = [['', 'Pattern'], [DAY, 'Day'], [NIGHT, 'Night'], [OFF, 'Off']];
+  const main = [[DAY, 'Day'], [NIGHT, 'Night'], [OFF, 'Off']];
   const more = [['leave', 'Leave'], ['hospital', 'Hospital'], ['overtime', 'Overtime']];
-  const btn = ([v, t]) => `<button type="button" data-seg="${who}" data-value="${v}"
-    class="${(current || '') === v ? `selected ${v}` : ''}" aria-pressed="${(current || '') === v}">${t}</button>`;
+  const btn = ([v, labelText]) => `<button type="button" data-seg="${who}" data-value="${v}"
+    class="status-${v}${current === v ? ' selected' : ''}" aria-pressed="${current === v}">${labelText}</button>`;
   return `<div class="seg">${main.map(btn).join('')}</div><div class="seg-more">${more.map(btn).join('')}</div>`;
 }
 function openDaySheet(date, focusNote = false) {
@@ -567,18 +585,21 @@ function openDaySheet(date, focusNote = false) {
   const shifts = shiftsFor(date);
   const override = state.overrides[key] || {};
   const note = state.notes[key] || {};
-  sheetDraft = { key, intel: override.intel || '', pfizer: override.pfizer || '' };
+  // Draft holds each person's current effective status. On save, a
+  // status equal to the pattern stores no override, so choosing the
+  // pattern status again cleanly un-edits that person.
+  sheetDraft = { key, intel: shifts.intel, pfizer: shifts.pfizer };
   $('#sheetOverline').textContent = focusNote ? 'ADD EVENT / NOTE' : 'EDIT DAY';
   $('#sheetTitle').textContent = fmt(date, { weekday: 'long', day: 'numeric', month: 'long' });
   $('#sheetBody').innerHTML = `
     <p class="sheet-status">${statusText(shifts)}${!isGeneric() && pfizerIsProjection(date) ? ' · Pfizer date is a pattern projection' : ''}</p>
     ${(() => { const e = lastEditForDay(state.activity, key); return e ? `<p class="sheet-edited">Last edited by ${esc(e.byId === myId() ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>` : ''; })()}
     <div class="sheet-row">
-      <div class="sheet-row-head">${badge(badgeLetters().intel, 'intel', shifts.intel)}<b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}</span></div>
+      <div class="sheet-row-head" id="sheetHeadIntel">${badge(badgeLetters().intel, 'intel', shifts.intel)}<b>${esc(state.settings.intelName)}</b><span>${label(shifts.intel)}</span></div>
       ${segHtml('intel', sheetDraft.intel)}
     </div>
     <div class="sheet-row">
-      <div class="sheet-row-head">${badge(badgeLetters().pfizer, 'pfizer', shifts.pfizer)}<b>${esc(state.settings.pfizerName)}</b><span>${label(shifts.pfizer)}</span></div>
+      <div class="sheet-row-head" id="sheetHeadPfizer">${badge(badgeLetters().pfizer, 'pfizer', shifts.pfizer)}<b>${esc(state.settings.pfizerName)}</b><span>${label(shifts.pfizer)}</span></div>
       ${segHtml('pfizer', sheetDraft.pfizer)}
     </div>
     <div class="note-fields">
@@ -594,19 +615,27 @@ function openDaySheet(date, focusNote = false) {
       <button type="button" class="reset-button" id="sheetClear">Reset this day to the pattern</button>
     </div>`;
   document.querySelectorAll('[data-seg]').forEach(b => b.onclick = () => {
-    sheetDraft[b.dataset.seg] = b.dataset.value;
-    document.querySelectorAll(`[data-seg="${b.dataset.seg}"]`).forEach(x => {
+    const who = b.dataset.seg;
+    sheetDraft[who] = b.dataset.value;
+    document.querySelectorAll(`[data-seg="${who}"]`).forEach(x => {
       const on = x === b;
-      x.className = on ? `selected ${x.dataset.value}` : '';
+      x.className = `status-${x.dataset.value}${on ? ' selected' : ''}`;
       x.setAttribute('aria-pressed', on);
     });
+    // Row head follows the draft, so the current status is always
+    // readable at a glance, not only from the selected button.
+    const head = $(who === 'intel' ? '#sheetHeadIntel' : '#sheetHeadPfizer');
+    head.innerHTML = `${badge(badgeLetters()[who], who, sheetDraft[who])}<b>${esc(state.settings[who + 'Name'])}</b><span>${label(sheetDraft[who])}</span>`;
   });
   $('#sheetSave').onclick = () => {
     const beforeShifts = shiftsFor(date);
+    const overrideBefore = state.overrides[key] ? { ...state.overrides[key] } : null;
     const noteBefore = state.notes[key] ? { ...state.notes[key] } : null;
+    const base = activeBaseShifts(date);
     const next = {};
-    if (sheetDraft.intel) next.intel = sheetDraft.intel;
-    if (sheetDraft.pfizer) next.pfizer = sheetDraft.pfizer;
+    for (const who of ['intel', 'pfizer']) {
+      if (sheetDraft[who] && sheetDraft[who] !== base[who]) next[who] = sheetDraft[who];
+    }
     if (Object.keys(next).length) state.overrides[key] = next; else delete state.overrides[key];
     const title = $('#noteTitle').value.trim(), time = normalizeEventTime($('#noteTime').value),
       location = $('#noteLocation').value.trim(), text = $('#noteText').value.trim();
@@ -615,24 +644,43 @@ function openDaySheet(date, focusNote = false) {
       if (time) noteData.time = time; else delete noteData.time; // time is optional; omit when empty
       state.notes[key] = noteData;
     } else delete state.notes[key];
-    recordActivity(diffDayChanges({
+    const lines = diffDayChanges({
       dateLabel: fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }), names: names(),
       before: beforeShifts, after: shiftsFor(date),
       noteBefore, noteAfter: state.notes[key] || null
-    }), key);
+    });
+    recordActivity(lines, key);
     saveCloudState();
     closeDaySheet();
     render();
+    if (lines.length) showUndoToast({
+      date, key, lines,
+      beforeShifts, afterShifts: shiftsFor(date),
+      overrideBefore, noteBefore,
+      overrideAfter: state.overrides[key] ? { ...state.overrides[key] } : null,
+      noteAfter: state.notes[key] ? { ...state.notes[key] } : null
+    });
   };
   $('#sheetClear').onclick = () => {
     const had = state.overrides[key] || state.notes[key];
+    const beforeShifts = shiftsFor(date);
+    const overrideBefore = state.overrides[key] ? { ...state.overrides[key] } : null;
+    const noteBefore = state.notes[key] ? { ...state.notes[key] } : null;
     delete state.overrides[key]; delete state.notes[key];
-    if (had) recordActivity(diffDayChanges({
+    const lines = had ? diffDayChanges({
       dateLabel: fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }), names: names(),
       before: {}, after: {}, reset: true
-    }), key);
+    }) : [];
+    if (had) recordActivity(lines, key);
     saveCloudState(); closeDaySheet(); render();
+    if (lines.length) showUndoToast({
+      date, key, lines,
+      beforeShifts, afterShifts: shiftsFor(date),
+      overrideBefore, noteBefore,
+      overrideAfter: null, noteAfter: null
+    });
   };
+  $('#toast').classList.add('is-hidden');
   $('#sheetScrim').classList.remove('is-hidden');
   $('#daySheet').classList.remove('is-hidden');
   document.body.style.overflow = 'hidden';
@@ -678,14 +726,26 @@ function render() {
     ? `${fmt(weekStart(state.cursor), { day: 'numeric', month: 'short' })} – ${fmt(addDays(weekStart(state.cursor), 6), { day: 'numeric', month: 'short' })}`
     : fmt(state.view === 'day' ? state.selected : start, { month: 'long', year: 'numeric' });
   renderHero();
+  const t = today();
+  const awayFromToday = state.view === 'month'
+    ? state.cursor.getUTCFullYear() !== t.getUTCFullYear() || state.cursor.getUTCMonth() !== t.getUTCMonth()
+    : state.view === 'week'
+      ? t < weekStart(state.cursor) || t > addDays(weekStart(state.cursor), 6)
+      : state.view === 'day'
+        ? dayKey(state.selected) !== dayKey(t)
+        : t < state.cursor || t > addDays(state.cursor, 59);
+  $('#todayBtn').classList.toggle('is-hidden', !awayFromToday);
   $('#calendar').innerHTML = state.view === 'month' ? renderMonth()
     : state.view === 'week' ? renderWeek()
     : state.view === 'schedule' ? renderSchedule() : renderDayView();
   document.querySelectorAll('[data-date]').forEach(el => el.onclick = () => {
+    if (el.dataset.date === dayKey(state.selected)) {
+      openDaySheet(state.selected);
+      return;
+    }
     state.selected = parseKey(el.dataset.date);
     state.cursor = state.selected;
     render();
-    openDaySheet(state.selected);
   });
 }
 function move(amount) {
@@ -698,11 +758,10 @@ function move(amount) {
 $('#prevBtn').onclick = () => move(-1);
 $('#nextBtn').onclick = () => move(1);
 $('#todayBtn').onclick = () => { state.cursor = today(); state.selected = today(); state.view = 'month'; render(); };
-$('#monthHeading').onclick = () => { state.cursor = today(); state.selected = today(); render(); };
 $('#fabAdd').onclick = () => openDaySheet(state.selected, true);
 $('#sheetClose').onclick = closeDaySheet;
 $('#sheetScrim').onclick = closeDaySheet;
-document.querySelectorAll('nav[aria-label="Main"] .nav').forEach(b => b.onclick = () => { state.view = b.dataset.view; render(); });
+document.querySelectorAll('nav[aria-label="Main"] .nav[data-view]').forEach(b => b.onclick = () => { state.view = b.dataset.view; render(); });
 // Swipe left/right on the calendar to move, like the old Shiftly.
 let touchStartX = null;
 const panel = $('#monthPanel');
@@ -714,6 +773,15 @@ panel.addEventListener('touchend', e => {
   if (Math.abs(dx) > 56) move(dx < 0 ? 1 : -1);
 }, { passive: true });
 const openPanel = () => {
+  $('#accountPanel').classList.remove('hidden');
+  $('#panelClose').focus();
+};
+const closePanel = () => { $('#accountPanel').classList.add('hidden'); $('#avatarBtn').focus(); };
+$('#avatarBtn').onclick = openPanel;
+// Settings: every setting in this one place — names, leave
+// allowances, patterns, export/import, notifications. Nothing
+// settings-like lives in the Menu or the account panel.
+const openSettings = () => {
   renderChrome();
   $('#intelNameInput').value = state.settings.intelName;
   $('#pfizerNameInput').value = state.settings.pfizerName;
@@ -722,11 +790,11 @@ const openPanel = () => {
   setDataStatus('');
   if (isGeneric()) initPatternEditors();
   refreshNotificationUI();
-  $('#accountPanel').classList.remove('hidden');
-  $('#panelClose').focus();
+  openSheet('#settingsSheet');
+  $('#settingsClose').focus();
 };
-const closePanel = () => { $('#accountPanel').classList.add('hidden'); $('#avatarBtn').focus(); };
-$('#avatarBtn').onclick = openPanel;
+$('#settingsBtn').onclick = openSettings;
+$('#settingsClose').onclick = () => { closeSheets2(); $('#settingsBtn').focus(); };
 $('#panelClose').onclick = closePanel;
 $('#panelShade').onclick = closePanel;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); closeDaySheet(); closeSheets2(); } });
@@ -830,7 +898,7 @@ $('#saveNames').onclick = () => {
     if (Number.isFinite(lp) && lp >= 0) state.settings.leaveAllowancePfizer = lp;
   }
   setDataStatus('');
-  saveCloudState(); render(); closePanel();
+  saveCloudState(); render(); closeSheets2();
 };
 
 // ---------- Export / import (backup before anything else) ----------
@@ -888,7 +956,7 @@ $('#importFile').onchange = async event => {
     state.activity = result.data.activity;
     recordActivity([`Imported ${result.kind} backup${result.exportedAt ? ` from ${result.exportedAt.slice(0, 10)}` : ''}`], null);
     saveCloudState(); // cloud only when signed in + real (guard inside)
-    updateBell(); render();
+    updateMenuBadge(); render();
     setDataStatus(target === 'cloud-real' ? 'Backup imported and syncing.' : 'Generic backup imported.');
   } else if (target === 'local-real-cache') {
     // Signed-out restore of a shared backup: write the real cache keys
@@ -907,8 +975,8 @@ $('#importFile').onchange = async event => {
 $('#googleSignIn').onclick = signInWithGoogle;
 $('#signOutButton').onclick = signOutUser;
 // ---------- Activity feed ----------
-function openSheet(id) { $('#sheetScrim2').classList.remove('is-hidden'); $(id).classList.remove('is-hidden'); document.body.style.overflow = 'hidden'; }
-function closeSheets2() { $('#sheetScrim2').classList.add('is-hidden'); $('#activitySheet').classList.add('is-hidden'); $('#plannerSheet').classList.add('is-hidden'); $('#upcomingSheet').classList.add('is-hidden'); document.body.style.overflow = ''; }
+function openSheet(id) { $('#toast').classList.add('is-hidden'); $('#sheetScrim2').classList.remove('is-hidden'); $(id).classList.remove('is-hidden'); document.body.style.overflow = 'hidden'; }
+function closeSheets2() { $('#sheetScrim2').classList.add('is-hidden'); for (const id of ['#menuSheet', '#settingsSheet', '#upcomingSheet']) $(id).classList.add('is-hidden'); document.body.style.overflow = ''; }
 // Swipe down on a sheet's grab handle to dismiss it.
 document.querySelectorAll('.day-sheet .sheet-handle').forEach(handle => {
   let startY = null;
@@ -918,7 +986,7 @@ document.querySelectorAll('.day-sheet .sheet-handle').forEach(handle => {
     startY = null;
   }, { passive: true });
 });
-function openActivity() {
+function renderActivity() {
   const seen = seenAt();
   $('#activityBody').innerHTML = state.activity.length ? state.activity.map(e => {
     const mine = e.byId === myId();
@@ -928,12 +996,24 @@ function openActivity() {
       <div><p>${esc(e.text)}</p><small>${esc(mine ? 'You' : e.byLabel)} · ${new Date(e.at).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${fresh ? ' · new' : ''}</small></div>
     </div>`;
   }).join('') : `<p class="sheet-status">No changes yet.${isGeneric() ? ' Edits on this device will show here.' : ' Edits you and your partner make will show here.'}</p>`;
-  openSheet('#activitySheet');
   localStorage.setItem('shiftly-activity-seen-at', new Date().toISOString());
-  updateBell();
+  updateMenuBadge();
 }
-$('#bellBtn').onclick = openActivity;
-$('#activityClose').onclick = closeSheets2;
+// Menu: Activity / Leave planner tabs only. No settings in here,
+// and no tab opens another tab.
+function openMenu(tab = 'activity') {
+  if (tab === 'planner') renderPlanner(); else renderActivity();
+  document.querySelectorAll('[data-menu-tab]').forEach(x =>
+    x.setAttribute('aria-selected', x.dataset.menuTab === tab));
+  $('#activityBody').classList.toggle('is-hidden', tab !== 'activity');
+  $('#plannerBody').classList.toggle('is-hidden', tab !== 'planner');
+  $(tab === 'planner' ? '#plannerBody' : '#activityBody').scrollTop = 0;
+  openSheet('#menuSheet');
+}
+document.querySelectorAll('[data-menu-tab]').forEach(tab =>
+  tab.onclick = () => openMenu(tab.dataset.menuTab));
+$('#menuBtn').onclick = () => openMenu('activity');
+$('#menuClose').onclick = () => { closeSheets2(); $('#menuBtn').focus(); };
 $('#sheetScrim2').onclick = closeSheets2;
 
 // ---------- Leave planner ----------
@@ -944,7 +1024,7 @@ function balances() {
     pfizer: leaveBalance(state.settings.leaveAllowancePfizer, state.overrides, 'pfizer', year)
   };
 }
-function openPlanner() {
+function renderPlanner() {
   const b = balances();
   const year = today().getUTCFullYear();
   const bridges = bridgeOpportunities(shiftsFor, today(), { months: 6, maxLeave: 3, top: 5 });
@@ -961,21 +1041,65 @@ function openPlanner() {
         <span class="bridge-score">${x.days} days off<br><small>for ${x.leaveDays} leave</small></span>
       </div>`).join('') || '<p class="sheet-status">No bridge opportunities found.</p>'}
     ${warnings.length ? `<p class="bd-head">Warnings</p>${warnings.map(w => `<p class="bd-warn">⚠ ${esc(w)}</p>`).join('')}` : ''}
-    <p class="sheet-status">Allowances are editable in the account panel. Marking Annual leave on a day deducts from that person's balance.</p>`;
-  openSheet('#plannerSheet');
+    <p class="sheet-status">Allowances are editable in Settings. Marking Annual leave on a day deducts from that person's balance for that year; balances reset on 1 Jan.</p>`;
 }
-$('#plannerClose').onclick = closeSheets2;
 $('#upcomingClose').onclick = closeSheets2;
-$('#openPlannerPanel').onclick = () => { closePanel(); openPlanner(); };
-$('#openActivityPanel').onclick = () => { closePanel(); openActivity(); };
 
 // ---------- Notifications ----------
-function toast(text) {
+function toast(text, { actionLabel = null, onAction = null, duration = 5000 } = {}) {
   const t = $('#toast');
-  t.textContent = text;
+  t.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = text;
+  t.appendChild(span);
+  if (actionLabel && onAction) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = actionLabel;
+    btn.onclick = () => { t.classList.add('is-hidden'); onAction(); };
+    t.appendChild(btn);
+  }
+  t.classList.toggle('has-action', Boolean(actionLabel));
   t.classList.remove('is-hidden');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.add('is-hidden'), 5000);
+  t._timer = setTimeout(() => t.classList.add('is-hidden'), duration);
+}
+// Undo after an edit: restores the day exactly as it was, syncs
+// like a normal edit and logs to Activity. If the day changed
+// since the edit (partner edited meanwhile), undo is skipped
+// rather than overwriting their change.
+function showUndoToast(snapshot) {
+  toast(snapshot.lines.join(' · '), {
+    actionLabel: 'Undo',
+    duration: 8000,
+    onAction: () => {
+      const { date, key } = snapshot;
+      if (!canUndoDay({
+        currentOverride: state.overrides[key] || null,
+        currentNote: state.notes[key] || null,
+        afterOverride: snapshot.overrideAfter,
+        afterNote: snapshot.noteAfter
+      })) {
+        toast('That day changed since — undo skipped');
+        return;
+      }
+      if (snapshot.overrideBefore) state.overrides[key] = { ...snapshot.overrideBefore };
+      else delete state.overrides[key];
+      if (snapshot.noteBefore) state.notes[key] = { ...snapshot.noteBefore };
+      else delete state.notes[key];
+      const lines = diffDayChanges({
+        dateLabel: fmt(date, { weekday: 'short', day: 'numeric', month: 'short' }), names: names(),
+        before: snapshot.afterShifts, after: shiftsFor(date),
+        noteBefore: snapshot.noteAfter, noteAfter: snapshot.noteBefore
+      });
+      recordActivity((lines.length ? lines : [`Restored ${fmt(date, { weekday: 'short', day: 'numeric', month: 'short' })}`])
+        .map(line => `Undo — ${line}`), key);
+      saveCloudState();
+      render();
+      toast('Undone');
+    }
+  });
 }
 async function localNotify(title, body) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -1037,7 +1161,7 @@ function dailyReminders() {
 }
 
 updateAuthStatus(null);
-updateBell();
+updateMenuBadge();
 refreshNotificationUI();
 render();
 setTimeout(dailyReminders, 3000);
